@@ -74,11 +74,14 @@ foreach ($file in Get-ChildItem $cases -Filter *Tests.cs) {
 }
 if (-not $count) { throw "Found no code in the tests of $cases." }
 Copy-Item "$cases/Prelude.cs" $programs
+
+# MI0023: Car and Boat in Prelude.cs are both a Vehicle on purpose. The unit tests ignore that too (ProgramTests.cs).
 @'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);MI0023</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Using Include="MultipleInheritance" />
