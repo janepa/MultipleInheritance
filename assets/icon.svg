@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>MultipleInheritance</title>
+  <!-- Three bases (two classes as circles, a struct as a rounded square) flow into one object with a side from each. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#372A80"/>
+      <stop offset="1" stop-color="#1A1540"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+
+  <!-- Connections from each base to the type that inherits it -->
+  <g fill="none" stroke-width="18" stroke-linecap="round">
+    <path d="M54 72 C54 130 62 178 86 178" stroke="#A78BFA"/>
+    <path d="M128 72 L128 140" stroke="#FBBF24"/>
+    <path d="M202 72 C202 130 194 178 170 178" stroke="#22D3EE"/>
+  </g>
+
+  <!-- The bases -->
+  <circle cx="54" cy="60" r="30" fill="#A78BFA"/>
+  <rect x="100" y="32" width="56" height="56" rx="13" fill="#FBBF24"/>
+  <circle cx="202" cy="60" r="30" fill="#22D3EE"/>
+
+  <!-- The type: one object, a cube with a side from each base. The gap around it and its edges are in the background's colour. -->
+  <polygon points="128,120 174.77,147 174.77,201 128,228 81.23,201 81.23,147" fill="#241A5A" stroke="#241A5A" stroke-width="16" stroke-linejoin="round"/>
+  <polygon points="81.23,147 128,120 174.77,147 128,174" fill="#FCD34D"/>
+  <polygon points="174.77,147 174.77,201 128,228 128,174" fill="#22D3EE"/>
+  <polygon points="128,228 81.23,201 81.23,147 128,174" fill="#A78BFA"/>
+  <path d="M128 174 L128 228 M128 174 L81.23 147 M128 174 L174.77 147" stroke="#241A5A" stroke-width="6"/>
+</svg>

@@ -1,0 +1,131 @@
+# Publishes to NuGet when a version tag is pushed: git tag v1.0.0-beta.1 && git push origin v1.0.0-beta.1
+# The tag is the version, also of the Rider plugin in the package. Four jobs:
+#   version  checks the tag.
+#   rider    tests the package with the Rider plugin, and builds the plugin.
+#   build    builds, tests and packs, with the plugin, and attaches the package to the run. No approval.
+#   publish  waits for approval (the 'nuget' environment), then pushes that exact package to NuGet and creates
+#            the GitHub release. Before approving, you can download the package from the run and try it.
+#
+# The plugin only loads in the Rider release it was built for. So each new one (2027.1, ...) needs a new version of the
+# package, even if nothing else changed.
+#
+# One-time setup:
+#   1. On nuget.org, add a Trusted Publishing policy for this repository and the workflow file release.yml.
+#      No API key is stored: the job exchanges a short-lived GitHub token for a temporary NuGet key.
+#   2. In the repository settings, add the secret NUGET_USER: your nuget.org user name (not your email).
+#   3. Create the environment 'nuget' (Settings > Environments). Add yourself as a required reviewer, and under
+#      "Deployment branches and tags" allow only tags matching v*.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  version:
+    name: Version from tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not a version like v1.2.3 or v1.2.3-beta.1"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  rider:
+    name: Rider plugin
+    needs: version
+    uses: ./.github/workflows/rider.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  build:
+    name: Build, test and pack
+    needs: [version, rider]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: dotnet build MultipleInheritance.slnx -c Release "-p:Version=$VERSION"
+
+      - name: Test
+        run: dotnet test --project tests/MultipleInheritance.Tests -c Release --no-build
+
+      - name: Download the Rider plugin that was tested
+        uses: actions/download-artifact@v8
+        with:
+          name: rider-plugin
+          path: rider
+
+      - name: Pack
+        run: dotnet pack src/MultipleInheritance.Package -c Release --no-build -o artifacts "-p:Version=$VERSION" "-p:RiderPlugin=$(pwd -W)/rider/MultipleInheritance.Rider.$VERSION.zip"
+
+      - name: Attach package to the run
+        uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: artifacts/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    name: Publish to NuGet
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    environment: nuget          # waits here for approval
+    permissions:
+      contents: write           # create the GitHub release
+      id-token: write           # NuGet Trusted Publishing
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+
+    steps:
+      - uses: actions/setup-dotnet@v6   # only for 'dotnet nuget push'; this job doesn't check out the code
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Download the package that was tested
+        uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: artifacts
+
+      - name: Log in to NuGet
+        id: nuget
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push to NuGet
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "${{ steps.nuget.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          [[ "$VERSION" == *-* ]] && prerelease="--prerelease"
+          gh release create "$GITHUB_REF_NAME" artifacts/*.nupkg --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes $prerelease

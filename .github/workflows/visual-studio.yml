@@ -1,0 +1,34 @@
+# Tests the NuGet package in the real Visual Studio, which GitHub's Windows machines have. Weekly, because those machines
+# get new versions of Visual Studio, and by hand before a release. Not on every push: it takes a few minutes, and an IDE
+# is less predictable than a compiler.
+#
+# There's no such workflow for Rider: it would need a licence. Run those tests on your own computer (see CONTRIBUTING.md).
+name: Visual Studio
+
+on:
+  schedule:
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  test:
+    name: Test in Visual Studio
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Test
+        run: dotnet test --project tests/MultipleInheritance.VisualStudio.Tests

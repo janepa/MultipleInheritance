@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Build tool used by build/MultipleInheritance.Weaver.targets:
+      rewrite - before CoreCompile, makes type tests on multiple-inheritance types compile (Roslyn).
+      weave   - after CoreCompile, redirects isinst/castclass/unbox to the runtime helpers (Mono.Cecil).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>MultipleInheritance.Weaver</RootNamespace>
+    <!-- The build runs it with whatever runtime the SDK has: .NET 11 or any later one. -->
+    <RollForward>Major</RollForward>
+    <!-- Roslyn's translated messages are never shown by the tool; keeps the package small. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The rewriter runs the generator so generated members bind exactly as in the real build. -->
+    <ProjectReference Include="..\MultipleInheritance.SourceGenerator\MultipleInheritance.SourceGenerator.csproj" />
+    <!-- ... and with the same extended type rules as the compiler (unless the project opted out). -->
+    <ProjectReference Include="..\MultipleInheritance.CompilerExtension\MultipleInheritance.CompilerExtension.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="build\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\AttributeRules.cs" Link="AttributeRules.cs" />
+    <Compile Include="..\Shared\DeclaredBases.cs" Link="DeclaredBases.cs" />
+    <Compile Include="..\Shared\GenericViews.cs" Link="GenericViews.cs" />
+    <Compile Include="..\Shared\PluginVersion.cs" Link="PluginVersion.cs" />
+    <Compile Include="..\Shared\SymbolExtensions.cs" Link="SymbolExtensions.cs" />
+  </ItemGroup>
+
+</Project>

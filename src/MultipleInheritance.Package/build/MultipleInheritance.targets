@@ -1,0 +1,102 @@
+<Project>
+
+  <!--
+    Imported by NuGet into every project that references the MultipleInheritance package (and, through
+    buildTransitive, into projects that reference such a project). Runs the build tool shipped in this
+    package's tools folder; see MultipleInheritance.Weaver.targets for the steps and their switches.
+  -->
+  <PropertyGroup>
+    <MultipleInheritanceWeaverPath Condition="'$(MultipleInheritanceWeaverPath)' == ''">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\tools\net11.0\MultipleInheritance.Weaver.dll'))</MultipleInheritanceWeaverPath>
+  </PropertyGroup>
+
+  <Import Project="MultipleInheritance.Weaver.targets" Condition="'$(_MultipleInheritanceTargetsImported)' != 'true'" />
+
+  <PropertyGroup>
+    <_MultipleInheritanceTargetsImported>true</_MultipleInheritanceTargetsImported>
+  </PropertyGroup>
+
+  <!--
+    NuGet installs the package into any project, because its build targets and analyzers aren't tied to a target
+    framework. Only the runtime library is (net11.0), so an older target would fail with "type or namespace not
+    found" errors. Stop with a clear error instead. Runs per target framework, so a project that targets several
+    frameworks is told which one.
+  -->
+  <Target Name="_MultipleInheritanceCheckTargetFramework"
+          BeforeTargets="PrepareForBuild"
+          Condition="'$(TargetFramework)' != '' and !$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))">
+    <Error Code="MIW007"
+           Text="MultipleInheritance requires .NET 11 or later, but this project targets $(TargetFramework). Target net11.0 or later. In a project that targets several frameworks, reference the package only for net11.0 and later." />
+  </Target>
+
+  <!--
+    JetBrains Rider checks C# with its own engine, which only a plugin can extend. Without it, Rider shows errors in code
+    that compiles. The plugin is in this package, in the folder 'rider'. So in Rider, until the plugin runs:
+
+    1. the build tool adds it to Rider, already when Rider loads the project, which is right after the package is added.
+       Rider doesn't run it yet: at its next start, it asks the user to accept or disable the plugin;
+    2. error MI0022 in the editor, and MIW008 in builds, say to restart Rider.
+
+    After that, a newer package adds its newer plugin, and Rider uses it from the next start on.
+
+    Only for projects that reference this package themselves. Someone who uses a library that is built with it didn't
+    choose it, so nothing is added to their Rider, and their builds don't ask for the plugin. The author of the library
+    can change that for them: with a buildTransitive/<package>.props that sets MultipleInheritanceAddRiderPlugin=true.
+
+    Rider's backend sets JETBRAINS_RESTORE_DESIGN_TIME_BUILD for every MSBuild process it starts, and the plugin sets
+    MultipleInheritanceRiderPlugin and MultipleInheritanceRiderPluginVersion there. Visual Studio and 'dotnet build' set
+    none of them, so nothing happens in them.
+
+    MultipleInheritanceRiderCheck=false turns all of this off, for a Rider version that the plugin doesn't support yet.
+  -->
+  <PropertyGroup Condition="'$(JETBRAINS_RESTORE_DESIGN_TIME_BUILD)' == 'true' and '$(MultipleInheritanceRiderCheck)' != 'false'">
+    <_MultipleInheritanceInRider>true</_MultipleInheritanceInRider>
+    <MultipleInheritanceRiderPluginMissing Condition="'$(MultipleInheritanceRiderPlugin)' != 'true'">true</MultipleInheritanceRiderPluginMissing>
+  </PropertyGroup>
+
+  <!-- For MI0022. -->
+  <ItemGroup Condition="'$(MultipleInheritanceRiderPluginMissing)' == 'true'">
+    <CompilerVisibleProperty Include="MultipleInheritanceRiderPluginMissing" />
+  </ItemGroup>
+
+  <!-- In a target, since the properties of a project can't depend on its items. Also before the compiler gets the property. -->
+  <Target Name="_MultipleInheritanceFindOwnReference"
+          BeforeTargets="ResolveReferences;PrepareForBuild;GenerateMSBuildEditorConfigFileCore"
+          Condition="'$(_MultipleInheritanceInRider)' == 'true'">
+    <PropertyGroup>
+      <_MultipleInheritanceHasOwnReference>@(PackageReference->AnyHaveMetadataValue('Identity', 'MultipleInheritance'))</_MultipleInheritanceHasOwnReference>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(_MultipleInheritanceHasOwnReference)' != 'true' and '$(MultipleInheritanceAddRiderPlugin)' != 'true'">
+      <_MultipleInheritanceInRider>false</_MultipleInheritanceInRider>
+      <MultipleInheritanceRiderPluginMissing>false</MultipleInheritanceRiderPluginMissing>
+    </PropertyGroup>
+  </Target>
+
+  <Target Name="_MultipleInheritanceAddRiderPlugin"
+          BeforeTargets="ResolveReferences;PrepareForBuild"
+          DependsOnTargets="_MultipleInheritanceSetPaths;_MultipleInheritanceFindOwnReference"
+          Condition="'$(_MultipleInheritanceInRider)' == 'true'">
+    <PropertyGroup>
+      <_MultipleInheritanceRiderPlugins>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\rider'))</_MultipleInheritanceRiderPlugins>
+      <_MultipleInheritanceRiderPluginIsCurrent Condition="'$(MultipleInheritanceRiderPluginMissing)' != 'true' and Exists('$(_MultipleInheritanceRiderPlugins)\MultipleInheritance.Rider.$(MultipleInheritanceRiderPluginVersion).zip')">true</_MultipleInheritanceRiderPluginIsCurrent>
+    </PropertyGroup>
+    <Exec Command="&quot;$(_MultipleInheritanceDotnet)&quot; exec &quot;$(MultipleInheritanceWeaverPath)&quot; add-rider-plugin &quot;$(_MultipleInheritanceRiderPlugins)&quot;"
+          Condition="'$(_MultipleInheritanceInRider)' == 'true' and '$(_MultipleInheritanceRiderPluginIsCurrent)' != 'true' and Exists('$(MultipleInheritanceWeaverPath)')"
+          ConsoleToMSBuild="true" StandardOutputImportance="low" ContinueOnError="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_MultipleInheritanceRiderAdvice" />
+    </Exec>
+    <Message Condition="'$(MultipleInheritanceRiderPluginMissing)' != 'true' and '$(_MultipleInheritanceRiderAdvice)' != ''"
+             Importance="high" Text="$(_MultipleInheritanceRiderAdvice)" />
+  </Target>
+
+  <!-- Not in the builds that Rider runs only to load the project: an error there would hide the project's references. -->
+  <Target Name="_MultipleInheritanceCheckRiderPlugin"
+          BeforeTargets="PrepareForBuild"
+          DependsOnTargets="_MultipleInheritanceAddRiderPlugin"
+          Condition="'$(MultipleInheritanceRiderPluginMissing)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+    <PropertyGroup>
+      <_MultipleInheritanceRiderAdvice Condition="'$(_MultipleInheritanceRiderAdvice)' == ''">MultipleInheritance needs its plugin in Rider, but couldn't add it. The build output says why.</_MultipleInheritanceRiderAdvice>
+    </PropertyGroup>
+    <Error Condition="'$(MultipleInheritanceRiderPluginMissing)' == 'true'" Code="MIW008" Text="$(_MultipleInheritanceRiderAdvice)" />
+  </Target>
+
+</Project>

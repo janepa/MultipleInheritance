@@ -1,0 +1,92 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Packs the whole toolchain into one NuGet package, 'MultipleInheritance'. It has no code of its own;
+    it only decides where each project's output goes in the package:
+
+      lib/net11.0/              the runtime: [Inherits<T>], IMultipleInheritance, the helpers woven IL calls
+      analyzers/dotnet/cs/      the source generator, the compiler extension and the code fixes
+      tools/net11.0/            the build tool (source rewriter and IL weaver) with everything it loads
+      build/, buildTransitive/  MSBuild targets that run the build tool in every project using the package,
+                                also through a project reference to a library that uses it
+      rider/                    the JetBrains Rider plugin, which the build tool adds to Rider
+
+      dotnet pack src/MultipleInheritance.Package -c Release -o C:\LocalNuGet
+      dotnet pack src/MultipleInheritance.Package -c Release -o C:\LocalNuGet -p:Version=0.2.0
+
+    The Rider plugin needs Rider or InspectCode to build (see its project), so it is only in the package if you pass its
+    zip file: -p:RiderPlugin=C:\...\MultipleInheritance.Rider.0.2.0.zip. Every release has it.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <PackageId>MultipleInheritance</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Multiple inheritance for C#: Inherit from more than one class, and structs.</Description>
+    <PackageProjectUrl>https://github.com/janepa/MultipleInheritance</PackageProjectUrl>
+    <PackageTags>multiple-inheritance;inheritance;mixins;csharp;source-generator;roslyn;analyzer;il-weaving</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+
+    <!-- The package is assembled from the other projects; this project's own (empty) assembly stays out. -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_MultipleInheritancePackContent</TargetsForTfmSpecificContentInPackage>
+    <!-- NU5100: the build tool's assemblies belong in tools/, not lib/. -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <_MultipleInheritanceRuntime Include="..\MultipleInheritance\MultipleInheritance.csproj" />
+    <_MultipleInheritanceAnalyzer Include="..\MultipleInheritance.SourceGenerator\MultipleInheritance.SourceGenerator.csproj" />
+    <_MultipleInheritanceAnalyzer Include="..\MultipleInheritance.CompilerExtension\MultipleInheritance.CompilerExtension.csproj" />
+    <_MultipleInheritanceAnalyzer Include="..\MultipleInheritance.CodeFixes\MultipleInheritance.CodeFixes.csproj" />
+    <_MultipleInheritanceTool Include="..\MultipleInheritance.Weaver\MultipleInheritance.Weaver.csproj" />
+
+    <!-- Only so they are built first: nothing is referenced, and they are not package dependencies. -->
+    <ProjectReference Include="@(_MultipleInheritanceRuntime);@(_MultipleInheritanceAnalyzer);@(_MultipleInheritanceTool)"
+                      ReferenceOutputAssembly="false" Private="false" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="build\MultipleInheritance.targets" Pack="true" PackagePath="build\" />
+    <None Include="..\MultipleInheritance.Weaver\build\MultipleInheritance.Weaver.targets" Pack="true" PackagePath="build\" />
+    <None Include="buildTransitive\MultipleInheritance.targets" Pack="true" PackagePath="buildTransitive\" />
+    <None Include="$(RiderPlugin)" Condition="'$(RiderPlugin)' != ''" Pack="true" PackagePath="rider\" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\assets\icon.png" Pack="true" PackagePath="\" />
+    <None Include="..\..\NOTICE.txt" Pack="true" PackagePath="\" />
+    <None Include="..\..\THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <Target Name="_MultipleInheritancePackContent">
+    <MSBuild Projects="@(_MultipleInheritanceRuntime)" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="_MultipleInheritanceRuntimePath" />
+    </MSBuild>
+    <MSBuild Projects="@(_MultipleInheritanceAnalyzer)" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="_MultipleInheritanceAnalyzerPath" />
+    </MSBuild>
+    <MSBuild Projects="@(_MultipleInheritanceTool)" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="_MultipleInheritanceToolPath" />
+    </MSBuild>
+
+    <PropertyGroup>
+      <_MultipleInheritanceToolDir>@(_MultipleInheritanceToolPath->'%(RootDir)%(Directory)')</_MultipleInheritanceToolDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <!-- The build tool's whole output folder: its runtimeconfig, deps.json, Roslyn, Mono.Cecil, the generator and the extension. -->
+      <_MultipleInheritanceToolFile Include="$(_MultipleInheritanceToolDir)**\*" />
+
+      <TfmSpecificPackageFile Include="@(_MultipleInheritanceRuntimePath);@(_MultipleInheritanceRuntimePath->'%(RootDir)%(Directory)%(Filename).xml')"
+                              PackagePath="lib\$(TargetFramework)\" />
+      <TfmSpecificPackageFile Include="@(_MultipleInheritanceAnalyzerPath)" PackagePath="analyzers\dotnet\cs\" />
+      <TfmSpecificPackageFile Include="@(_MultipleInheritanceToolFile)" PackagePath="tools\net11.0\%(RecursiveDir)" />
+    </ItemGroup>
+
+    <Error Condition="'$(RiderPlugin)' != '' and !Exists('$(RiderPlugin)')" Text="The Rider plugin was not found: '$(RiderPlugin)'. Pass a full path." />
+    <Error Condition="!Exists('$(_MultipleInheritanceToolDir)MultipleInheritance.Weaver.runtimeconfig.json')"
+           Text="The MultipleInheritance build tool was not built to '$(_MultipleInheritanceToolDir)'." />
+  </Target>
+
+</Project>

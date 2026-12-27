@@ -1,0 +1,14 @@
+<Project>
+  <!-- What the NuGet package adds to a project. Here instead of in the projects, so that the IDE tests can open the same
+       projects with the package. -->
+  <PropertyGroup>
+    <SourceFolder>$(MSBuildThisFileDirectory)..\..\src\</SourceFolder>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(SourceFolder)MultipleInheritance\MultipleInheritance.csproj" />
+    <ProjectReference Include="$(SourceFolder)MultipleInheritance.SourceGenerator\MultipleInheritance.SourceGenerator.csproj;$(SourceFolder)MultipleInheritance.CompilerExtension\MultipleInheritance.CompilerExtension.csproj;$(SourceFolder)MultipleInheritance.CodeFixes\MultipleInheritance.CodeFixes.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="$(SourceFolder)MultipleInheritance.Weaver\MultipleInheritance.Weaver.csproj" ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+  <Import Project="$(SourceFolder)MultipleInheritance.Weaver\build\MultipleInheritance.Weaver.targets" />
+</Project>

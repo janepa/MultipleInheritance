@@ -1,0 +1,10 @@
+bin/
+obj/
+.vs/
+*.user
+TestResults/
+test-results/
+artifacts/
+tests/MultipleInheritance.Rider.Tests/nuget.config
+tests/MultipleInheritance.Rider.Tests/Programs/
+tests/MultipleInheritance.Rider.Tests/ShippingCompany/

@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>MultipleInheritance.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Features" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MultipleInheritance\MultipleInheritance.csproj" />
+    <!-- Used both as the generator for this project and as a library for the driver tests. -->
+    <ProjectReference Include="..\..\src\MultipleInheritance.SourceGenerator\MultipleInheritance.SourceGenerator.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
+    <!-- Compiler extension: loaded by this project's compiler, and a library for the extension tests. -->
+    <ProjectReference Include="..\..\src\MultipleInheritance.CompilerExtension\MultipleInheritance.CompilerExtension.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
+    <!-- IDE quick fixes; referenced as a library for the code-fix tests. -->
+    <ProjectReference Include="..\..\src\MultipleInheritance.CodeFixes\MultipleInheritance.CodeFixes.csproj" />
+    <!-- The build tool (rewriter + weaver); referenced as a library for the rewriter tests. -->
+    <ProjectReference Include="..\..\src\MultipleInheritance.Weaver\MultipleInheritance.Weaver.csproj" />
+  </ItemGroup>
+
+  <!-- Source text that ProgramTests adds to the code of each test. -->
+  <ItemGroup>
+    <Compile Remove="Programs\Prelude.cs" />
+    <None Include="Programs\Prelude.cs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- BuildToolTests needs a file of the repository, and IdeRuleTests the analyzers of the SDK. Paths in the code itself start with '/_/' in builds on GitHub. -->
+  <ItemGroup>
+    <AssemblyMetadata Include="SdkAnalyzers" Value="$(MSBuildExtensionsPath)/Sdks/Microsoft.NET.Sdk/analyzers" />
+    <AssemblyMetadata Include="Repository" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../..'))" />
+  </ItemGroup>
+
+  <Import Project="..\..\src\MultipleInheritance.Weaver\build\MultipleInheritance.Weaver.targets" />
+
+</Project>

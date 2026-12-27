@@ -1,0 +1,261 @@
+<Project>
+
+  <!--
+    Two build steps make [Inherits<T>] bases behave correctly in type tests at run time. What compiles
+    does not depend on them: the generator makes each type a C# 15 union of its bases, so the source
+    the IDE sees is already valid C#.
+
+    1. Rewrite (before CoreCompile). The compiler prunes type tests it believes are mutually exclusive:
+       once 'Boat { Draft: > 2 }' matched, a later 'Car' arm is never tested. When one
+       multiple-inheritance object can pass several tests, the rewriter gives each test its own input.
+       Code with compile errors is never touched. Rewritten copies go to obj\…\mi-rewrite and replace
+       the originals in @(Compile); a '#line' directive keeps diagnostics, breakpoints and caller info
+       pointing at the original files. Design-time (IDE) builds are left untouched.
+
+    2. Weave (after CoreCompile). Rewrites isinst/castclass/unbox.any/unbox in the compiled assembly
+       into calls to MultipleInheritance.InheritanceRuntime, which also consult the embedded bases (and,
+       for downcasts, the object that embeds a base). Constructors of multiple-inheritance classes get a
+       call to the generated __RegisterBases(), which links each base back to its object.
+       Generic code with a constraint ('where T : Boat') that is used with a type that only embeds the
+       class gets a hidden copy without it, because .NET checks constraints itself.
+
+    The compiler extension (MultipleInheritance.CompilerExtension, referenced as an analyzer) is what makes
+    'boat is AmphibiousCar a', 'boat as AmphibiousCar', 'amphibian as Boat' and 'amphibian is Car and Boat'
+    compile. Turning it off removes that analyzer and defines MULTIPLE_INHERITANCE_NO_COMPILER_EXTENSION:
+    a compiler server or IDE that loaded the extension for another project checks that symbol per compilation.
+    MULTIPLE_INHERITANCE_GENERICS is defined where both the extension and the weaver run: only then does the
+    compiler accept a type for 'where T : Boat', or a List of it as an IEnumerable<Boat>.
+
+    Properties:
+      MultipleInheritanceRewrite            - false turns step 1 off.
+      MultipleInheritanceWeave              - false turns step 2 off.
+      MultipleInheritanceCompilerExtension  - false turns the compiler extension off (standard C# type rules).
+      MultipleInheritanceGenerics           - false has generic code accept only the real base class, and adds no hidden copies.
+      MultipleInheritanceWeaverPath         - path to MultipleInheritance.Weaver.dll.
+  -->
+  <PropertyGroup>
+    <MultipleInheritanceCompilerExtension Condition="'$(MultipleInheritanceCompilerExtension)' == ''">true</MultipleInheritanceCompilerExtension>
+    <MultipleInheritanceRewrite Condition="'$(MultipleInheritanceRewrite)' == ''">true</MultipleInheritanceRewrite>
+    <MultipleInheritanceWeave Condition="'$(MultipleInheritanceWeave)' == ''">true</MultipleInheritanceWeave>
+    <MultipleInheritanceGenerics Condition="'$(MultipleInheritanceCompilerExtension)' != 'true' or '$(MultipleInheritanceWeave)' != 'true'">false</MultipleInheritanceGenerics>
+    <MultipleInheritanceGenerics Condition="'$(MultipleInheritanceGenerics)' == ''">true</MultipleInheritanceGenerics>
+
+    <!-- Hot reload compiles edited methods without these steps, so their type tests would silently miss the bases.
+         Without it, 'dotnet watch' and Visual Studio build and restart the application instead. -->
+    <SupportsHotReload Condition="'$(SupportsHotReload)' == '' and '$(MultipleInheritanceWeave)' == 'true'">false</SupportsHotReload>
+  </PropertyGroup>
+
+  <!-- Visual Studio looks at SupportsHotReload, 'dotnet watch' at the first two of these. The last: without asking. -->
+  <PropertyGroup Condition="'$(SupportsHotReload)' == 'false' and '$(MultipleInheritanceWeave)' == 'true'">
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <EnableHotReloadInRuntimeConfigDevFile Condition="'$(EnableHotReloadInRuntimeConfigDevFile)' == ''">false</EnableHotReloadInRuntimeConfigDevFile>
+    <HotReloadAutoRestart Condition="'$(HotReloadAutoRestart)' == ''">true</HotReloadAutoRestart>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <MultipleInheritanceWeaverPath Condition="'$(MultipleInheritanceWeaverPath)' == ''">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\bin\$(Configuration)\net11.0\MultipleInheritance.Weaver.dll'))</MultipleInheritanceWeaverPath>
+  </PropertyGroup>
+
+  <!-- Paths depend on SDK properties (IntermediateOutputPath, TargetName, Language) that are defined
+       after this file is imported, so they are computed when the build runs. -->
+  <Target Name="_MultipleInheritanceSetPaths">
+    <PropertyGroup>
+    <_MultipleInheritanceDotnet>$(DOTNET_HOST_PATH)</_MultipleInheritanceDotnet>
+    <_MultipleInheritanceDotnet Condition="'$(_MultipleInheritanceDotnet)' == ''">dotnet</_MultipleInheritanceDotnet>
+
+    <_MultipleInheritanceRewriteEnabled Condition="'$(MultipleInheritanceRewrite)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(Language)' == 'C#'">true</_MultipleInheritanceRewriteEnabled>
+    <_MultipleInheritanceRewriteDir>$(IntermediateOutputPath)mi-rewrite/</_MultipleInheritanceRewriteDir>
+    <_MultipleInheritanceRewriteArgs>$(IntermediateOutputPath)$(TargetName).mi-rewrite.rsp</_MultipleInheritanceRewriteArgs>
+    <_MultipleInheritanceRewriteRemoved>$(IntermediateOutputPath)$(TargetName).mi-rewrite-removed.txt</_MultipleInheritanceRewriteRemoved>
+    <_MultipleInheritanceRewriteAdded>$(IntermediateOutputPath)$(TargetName).mi-rewrite-added.txt</_MultipleInheritanceRewriteAdded>
+    <_MultipleInheritanceRewriteStamp>$(IntermediateOutputPath)$(TargetName).mi-rewrite.stamp</_MultipleInheritanceRewriteStamp>
+
+    <_MultipleInheritanceStamp>$(IntermediateOutputPath)$(TargetName).mi-woven.stamp</_MultipleInheritanceStamp>
+    <_MultipleInheritanceReferences>$(IntermediateOutputPath)$(TargetName).mi-references.txt</_MultipleInheritanceReferences>
+    <!-- Written by the weaver if the assembly has hidden copies that other projects can use. -->
+    <_MultipleInheritanceCopies>$(IntermediateOutputPath)$(TargetName).mi-copies</_MultipleInheritanceCopies>
+    </PropertyGroup>
+
+    <!-- A compiler server of its own for projects with the compiler extension. In a server that has compiled other code for
+         a while, .NET has copied small methods of the compiler into the methods that call them, where the extension can't
+         change them any more. In this server, the extension is there from the start. Another version of the package or of
+         the compiler gets another server. -->
+    <PropertyGroup Condition="'$(SharedCompilationId)' == '' and '$(MultipleInheritanceCompilerExtension)' == 'true'">
+      <SharedCompilationId>MultipleInheritance$([MSBuild]::StableStringHash('$(MSBuildThisFileDirectory)|$(RoslynTargetsPath)|$(USERNAME)|$(USER)'))</SharedCompilationId>
+    </PropertyGroup>
+  </Target>
+
+  <!-- Tells the compiler, in projects that use this one, that its generic code can take a type for an embedded base. -->
+  <ItemGroup Condition="'$(MultipleInheritanceGenerics)' == 'true'">
+    <AssemblyMetadata Include="MultipleInheritance.Generics" Value="true" />
+  </ItemGroup>
+
+  <!-- ===================================================================== compiler extension: symbols -->
+
+  <!-- In design-time builds too, like the next target. -->
+  <Target Name="_MultipleInheritanceDefineGenerics"
+          BeforeTargets="BeforeCompile;CoreCompile"
+          DependsOnTargets="ResolveProjectReferences"
+          Condition="'$(MultipleInheritanceGenerics)' == 'true' and '$(Language)' == 'C#'">
+    <PropertyGroup>
+      <DefineConstants>$(DefineConstants);MULTIPLE_INHERITANCE_GENERICS</DefineConstants>
+    </PropertyGroup>
+  </Target>
+
+  <!-- Before the rewrite step reads DefineConstants, and in design-time builds too, so the IDE gets the
+       same analyzers and defines as the build. -->
+  <Target Name="_MultipleInheritanceCompilerExtensionOptOut"
+          BeforeTargets="BeforeCompile;CoreCompile"
+          DependsOnTargets="ResolveProjectReferences"
+          Condition="'$(MultipleInheritanceCompilerExtension)' != 'true'">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Filename)' == 'MultipleInheritance.CompilerExtension'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <DefineConstants>$(DefineConstants);MULTIPLE_INHERITANCE_NO_COMPILER_EXTENSION</DefineConstants>
+    </PropertyGroup>
+  </Target>
+
+  <!-- ===================================================================== 1. source rewrite -->
+
+  <!-- Runs after the SDK has added its generated sources (global usings, assembly info), which all
+       hook BeforeTargets="BeforeCompile", and before CoreCompile reads @(Compile). -->
+  <Target Name="_MultipleInheritanceWriteRewriteArgs"
+          AfterTargets="BeforeCompile"
+          DependsOnTargets="_MultipleInheritanceSetPaths">
+    <ItemGroup Condition="'$(_MultipleInheritanceRewriteEnabled)' == 'true'">
+      <_MultipleInheritanceRewriteLine Include="projectDir=$(MSBuildProjectDirectory)" />
+      <_MultipleInheritanceRewriteLine Include="outDir=$(_MultipleInheritanceRewriteDir)" />
+      <_MultipleInheritanceRewriteLine Include="removedList=$(_MultipleInheritanceRewriteRemoved)" />
+      <_MultipleInheritanceRewriteLine Include="addedList=$(_MultipleInheritanceRewriteAdded)" />
+      <_MultipleInheritanceRewriteLine Include="langVersion=$(LangVersion)" />
+      <_MultipleInheritanceRewriteLine Include="compilerDir=$(RoslynTargetsPath)" />
+      <_MultipleInheritanceRewriteLine Include="defines=$(DefineConstants.Replace(';', ','))" />
+      <_MultipleInheritanceRewriteLine Include="nullable=$(Nullable)" />
+      <_MultipleInheritanceRewriteLine Include="unsafe=$(AllowUnsafeBlocks)" />
+      <_MultipleInheritanceRewriteLine Include="@(Compile->'src=%(Identity)')" />
+      <_MultipleInheritanceRewriteLine Include="@(ReferencePath->'ref=%(Aliases)|%(FullPath)')" />
+      <!-- The project's other source generators, for type tests on members that they write. -->
+      <_MultipleInheritanceRewriteLine Include="@(Analyzer->'analyzer=%(FullPath)')" />
+      <_MultipleInheritanceRewriteLine Include="@(AdditionalFiles->'additional=%(FullPath)')" />
+      <_MultipleInheritanceRewriteLine Include="@(EditorConfigFiles->'config=%(FullPath)')" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_MultipleInheritanceRewriteArgs)" Lines="@(_MultipleInheritanceRewriteLine)" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Condition="'$(_MultipleInheritanceRewriteEnabled)' == 'true'" />
+  </Target>
+
+  <Target Name="MultipleInheritanceRewrite"
+          AfterTargets="_MultipleInheritanceWriteRewriteArgs"
+          Condition="'$(_MultipleInheritanceRewriteEnabled)' == 'true'"
+          Inputs="@(Compile);@(EditorConfigFiles);@(ReferencePath);$(_MultipleInheritanceRewriteArgs);$(MultipleInheritanceWeaverPath)"
+          Outputs="$(_MultipleInheritanceRewriteStamp)">
+    <Error Condition="!Exists('$(MultipleInheritanceWeaverPath)')"
+           Code="MIW003"
+           Text="MultipleInheritance build tool not found at '$(MultipleInheritanceWeaverPath)'. Build MultipleInheritance.Weaver first." />
+    <Exec Command="&quot;$(_MultipleInheritanceDotnet)&quot; exec &quot;$(MultipleInheritanceWeaverPath)&quot; rewrite &quot;$(_MultipleInheritanceRewriteArgs)&quot;"
+          StandardOutputImportance="normal" />
+    <Touch Files="$(_MultipleInheritanceRewriteStamp)" AlwaysCreate="true" />
+  </Target>
+
+  <!-- Always runs (even when the rewrite was up to date) to swap the rewritten files into @(Compile). -->
+  <Target Name="_MultipleInheritanceApplyRewrite"
+          AfterTargets="MultipleInheritanceRewrite"
+          Condition="'$(_MultipleInheritanceRewriteEnabled)' == 'true'">
+    <ReadLinesFromFile File="$(_MultipleInheritanceRewriteRemoved)" Condition="Exists('$(_MultipleInheritanceRewriteRemoved)')">
+      <Output TaskParameter="Lines" ItemName="_MultipleInheritanceRemoved" />
+    </ReadLinesFromFile>
+    <ReadLinesFromFile File="$(_MultipleInheritanceRewriteAdded)" Condition="Exists('$(_MultipleInheritanceRewriteAdded)')">
+      <Output TaskParameter="Lines" ItemName="_MultipleInheritanceAdded" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <Compile Remove="@(_MultipleInheritanceRemoved)" />
+      <Compile Include="@(_MultipleInheritanceAdded)" />
+      <!-- What the user's .editorconfig files say about the originals, for the copies. -->
+      <EditorConfigFiles Include="$(_MultipleInheritanceRewriteDir).editorconfig" Condition="'@(_MultipleInheritanceAdded)' != ''" />
+      <FileWrites Include="@(_MultipleInheritanceAdded);$(_MultipleInheritanceRewriteDir).editorconfig;$(_MultipleInheritanceRewriteArgs);$(_MultipleInheritanceRewriteRemoved);$(_MultipleInheritanceRewriteAdded);$(_MultipleInheritanceRewriteStamp)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The .NET SDK embeds files that git ignores into the PDB: not the rewritten ones, but the generated ones that they replace.
+       For a file that is embedded, the compiler also wants every file that a '#line' in it names. -->
+  <Target Name="_MultipleInheritanceEmbedOriginals"
+          AfterTargets="SetEmbeddedFilesFromSourceControlManagerUntrackedFiles"
+          Condition="'$(_MultipleInheritanceRewriteEnabled)' == 'true'">
+    <PropertyGroup>
+      <_MultipleInheritanceObj>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))</_MultipleInheritanceObj>
+    </PropertyGroup>
+    <ItemGroup>
+      <_MultipleInheritanceOriginal Include="@(_MultipleInheritanceRemoved->'%(FullPath)')" />
+      <EmbeddedFiles Remove="@(_MultipleInheritanceAdded)" />
+      <EmbeddedFiles Include="@(_MultipleInheritanceOriginal)" Condition="$([System.String]::Copy('%(Identity)').StartsWith('$(_MultipleInheritanceObj)'))" />
+    </ItemGroup>
+  </Target>
+
+  <!-- ===================================================================== 2. IL weaving -->
+
+  <!-- Weaves the freshly compiled obj\…\X.dll before it is copied to the output folder. -->
+  <Target Name="MultipleInheritanceWeave"
+          AfterTargets="CoreCompile"
+          DependsOnTargets="_MultipleInheritanceSetPaths"
+          Condition="'$(MultipleInheritanceWeave)' == 'true' and '$(DesignTimeBuild)' != 'true'"
+          Inputs="@(IntermediateAssembly);$(MultipleInheritanceWeaverPath)"
+          Outputs="$(_MultipleInheritanceStamp)">
+
+    <ItemGroup>
+      <_MultipleInheritanceRuntime Include="@(ReferencePath)" Condition="'%(Filename)' == 'MultipleInheritance'" />
+    </ItemGroup>
+
+    <Error Condition="'@(_MultipleInheritanceRuntime)' == ''"
+           Code="MIW002"
+           Text="MultipleInheritance weaving needs a reference to the MultipleInheritance runtime assembly." />
+    <Error Condition="!Exists('$(MultipleInheritanceWeaverPath)')"
+           Code="MIW003"
+           Text="MultipleInheritance build tool not found at '$(MultipleInheritanceWeaverPath)'. Build MultipleInheritance.Weaver first." />
+
+    <!-- Weaving changes the assembly, so it is signed again with the key the compiler used. -->
+    <PropertyGroup>
+      <_MultipleInheritanceKey>$(KeyOriginatorFile)</_MultipleInheritanceKey>
+      <_MultipleInheritanceKey Condition="'$(PublicSign)' == 'true' or '$(DelaySign)' == 'true'">none</_MultipleInheritanceKey>
+      <_MultipleInheritanceKeyArgument Condition="'$(_MultipleInheritanceKey)' != ''"> &quot;$(_MultipleInheritanceKey)&quot;</_MultipleInheritanceKeyArgument>
+    </PropertyGroup>
+
+    <!-- The weaver resolves referenced types (to tell value types from classes) through this list. A NuGet package can have
+         a reference assembly for the compiler, without the hidden copies; the assembly that runs has them, so it comes first. -->
+    <ItemGroup>
+      <_MultipleInheritanceReference Include="@(RuntimeCopyLocalItems->'%(FullPath)')" Condition="'%(Extension)' == '.dll'" />
+      <_MultipleInheritanceReference Include="@(ReferencePath->'%(FullPath)')" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_MultipleInheritanceReferences)" Lines="@(_MultipleInheritanceReference)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+
+    <Exec Command="&quot;$(_MultipleInheritanceDotnet)&quot; exec &quot;$(MultipleInheritanceWeaverPath)&quot; weave &quot;@(IntermediateAssembly->'%(FullPath)')&quot; &quot;@(_MultipleInheritanceRuntime->'%(FullPath)')&quot; &quot;$(_MultipleInheritanceReferences)&quot;$(_MultipleInheritanceKeyArgument)"
+          StandardOutputImportance="normal" />
+
+    <Touch Files="$(_MultipleInheritanceStamp)" AlwaysCreate="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_MultipleInheritanceStamp);$(_MultipleInheritanceReferences)" />
+      <FileWrites Include="$(_MultipleInheritanceCopies)" Condition="Exists('$(_MultipleInheritanceCopies)')" />
+    </ItemGroup>
+  </Target>
+
+  <!-- ===================================================================== NuGet packages of the project -->
+
+  <!-- With hidden copies, the package gets the project's reference assembly as well: what the compiler made, which IDEs and
+       compilers read instead of the woven assembly. There, 'Harbor<AmphibiousCar>' is still a Harbor. -->
+  <PropertyGroup Condition="'$(MultipleInheritanceGenerics)' == 'true' and '$(IncludeBuildOutput)' != 'false' and '$(OutputType)' != 'Exe' and '$(OutputType)' != 'WinExe'">
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_MultipleInheritancePackReferenceAssembly</TargetsForTfmSpecificContentInPackage>
+    <!-- NU5131 asks for a list of the reference assemblies in the .nuspec, which only NuGet 2 needs and a project can't give. -->
+    <NoWarn>$(NoWarn);NU5131</NoWarn>
+  </PropertyGroup>
+
+  <Target Name="_MultipleInheritancePackReferenceAssembly" DependsOnTargets="_MultipleInheritanceSetPaths">
+    <PropertyGroup>
+      <_MultipleInheritanceRefAssembly>@(IntermediateRefAssembly->'%(FullPath)')</_MultipleInheritanceRefAssembly>
+      <_MultipleInheritanceRefDocumentation>@(DocFileItem->'%(FullPath)')</_MultipleInheritanceRefDocumentation>
+    </PropertyGroup>
+    <ItemGroup Condition="Exists('$(_MultipleInheritanceCopies)') and Exists('$(_MultipleInheritanceRefAssembly)')">
+      <TfmSpecificPackageFile Include="$(_MultipleInheritanceRefAssembly)" PackagePath="ref/$(TargetFramework)" />
+      <TfmSpecificPackageFile Include="$(_MultipleInheritanceRefDocumentation)" PackagePath="ref/$(TargetFramework)" Condition="Exists('$(_MultipleInheritanceRefDocumentation)')" />
+    </ItemGroup>
+  </Target>
+
+</Project>

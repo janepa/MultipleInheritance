@@ -1,0 +1,41 @@
+# Tests the NuGet package in the real Visual Studio Code with the newest C# extension. Weekly, because both get new versions
+# often, and by hand before a release.
+name: VS Code
+
+on:
+  schedule:
+    - cron: '30 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  test:
+    name: Test in VS Code
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Install VS Code and the C# extension
+        shell: pwsh
+        run: |
+          $folder = "$env:RUNNER_TEMP\vscode"
+          Invoke-WebRequest https://update.code.visualstudio.com/latest/win32-x64-archive/stable -OutFile "$folder.zip"
+          Expand-Archive "$folder.zip" $folder
+          & "$folder\bin\code.cmd" --install-extension ms-dotnettools.csharp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "VSCODE_FOLDER=$folder" >> $env:GITHUB_ENV
+
+      - name: Test
+        run: dotnet test --project tests/MultipleInheritance.VSCode.Tests

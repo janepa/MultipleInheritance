@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    IDE quick fixes (Ctrl+. / Alt+Enter). Kept apart from the generator and analyzers because code fixes
+    need the Workspaces layer, which the compiler does not load (RS1038).
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>MultipleInheritance.CodeFixes</RootNamespace>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MultipleInheritance.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Features" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Visual Studio runs generators out of process, so nothing else extends the compiler that hover, go to definition
+         and completion use in its own process; the IDE components here do (IdeCompilerExtension). Not copied: the
+         package ships it next to this assembly. -->
+    <ProjectReference Include="..\MultipleInheritance.CompilerExtension\MultipleInheritance.CompilerExtension.csproj" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\DeclaredBases.cs" Link="DeclaredBases.cs" />
+    <Compile Include="..\Shared\SymbolExtensions.cs" Link="SymbolExtensions.cs" />
+  </ItemGroup>
+
+</Project>

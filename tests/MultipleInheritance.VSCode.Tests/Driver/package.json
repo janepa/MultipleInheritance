@@ -1,0 +1,8 @@
+{
+  "name": "multiple-inheritance-tests",
+  "publisher": "multiple-inheritance",
+  "version": "0.0.0",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./driver.js",
+  "activationEvents": []
+}

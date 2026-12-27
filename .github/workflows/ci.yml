@@ -1,0 +1,132 @@
+# Builds and tests every push to main and every pull request. Publishing is separate: see release.yml.
+# The Rider plugin has its own tests, in rider.yml.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Linux and macOS haven't been tested yet: they run, but don't fail the check, until they're known to pass.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            experimental: false
+          - os: ubuntu-latest
+            experimental: true
+          - os: macos-latest
+            experimental: true
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore MultipleInheritance.slnx
+
+      - name: Build
+        run: dotnet build MultipleInheritance.slnx -c Release --no-restore
+
+      - name: Test
+        run: dotnet test --project tests/MultipleInheritance.Tests -c Release --no-build --results-directory test-results --report-xunit-ctrf --report-xunit-ctrf-filename tests.json
+
+      # A large program, built as a user's project is. The unit tests compare it with real base classes.
+      - name: Run the large program
+        run: dotnet run --project tests/ShippingCompany/ShippingCompany.App -c Release --no-build | diff --strip-trailing-cr tests/ShippingCompany/Report.txt -
+
+      # The test counts for the README badge (see the badge job), as a CTRF (JSON) report. Also when tests fail, so
+      # the badge shows it.
+      - name: Upload test results
+        if: always() && matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: test-results/tests.json
+          if-no-files-found: ignore
+
+      - name: Pack
+        if: matrix.os == 'windows-latest'
+        run: dotnet pack src/MultipleInheritance.Package -c Release --no-build -o artifacts -p:Version=0.0.0-ci.${{ github.run_number }}
+
+      - name: Upload package
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: artifacts/*.nupkg
+
+      # Without the rewrite and weave steps, the build compiles exactly what the IDE sees: it must have no errors
+      # or warnings either. Last, because it replaces the woven test and example builds.
+      - name: Build what the IDE sees
+        run: dotnet build MultipleInheritance.slnx -c Release --no-restore --no-incremental -warnaserror -p:MultipleInheritanceRewrite=false -p:MultipleInheritanceWeave=false -p:MultipleInheritanceGenerics=true
+
+  # Writes the test counts of the Windows run on main to the 'badges' branch, which the README's
+  # badge reads through shields.io. The branch holds one file and one commit, replaced on every run.
+  badge:
+    name: Update test badge
+    needs: build
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push the 'badges' branch
+
+    steps:
+      - name: Download test results
+        uses: actions/download-artifact@v8
+        with:
+          name: test-results
+          path: test-results
+        continue-on-error: true   # missing when the build failed before the tests
+
+      - name: Write the badge
+        run: |
+          report=test-results/tests.json
+          ls -la test-results || echo "No test results were downloaded."
+          count() { jq -r ".results.summary.$1 // empty" "$report" 2>/dev/null || true; }
+          total=$(count tests); passed=$(count passed); failed=$(count failed)
+          echo "Tests: total=${total:-?} passed=${passed:-?} failed=${failed:-?}"
+          if [ -z "$total" ]; then
+            message="no results"; color="lightgrey"
+          elif [ "${failed:-0}" -eq 0 ]; then
+            message="$passed/$total passing"; color="brightgreen"
+          else
+            message="$failed/$total failing"; color="red"
+          fi
+          echo "Badge: $message"
+          mkdir -p badges
+          printf '{"schemaVersion":1,"label":"tests","message":"%s","color":"%s"}\n' "$message" "$color" > badges/tests.json
+
+      - name: Push the badges branch
+        working-directory: badges
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q -b badges
+          git add tests.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Test badge for ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges

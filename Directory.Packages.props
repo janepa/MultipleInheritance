@@ -1,0 +1,19 @@
+<Project>
+  <ItemGroup>
+    <!-- Roslyn: keep in step with the compiler shipped in the .NET 11.0.100 SDK (5.12). -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" />
+    <!-- IDE completion (MultipleInheritance.CodeFixes); the IDE brings its own copy at run time. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Features" Version="5.12.0" />
+    <!-- Run-time patching of the compiler (MultipleInheritance.CompilerExtension). 3.0 is the first with .NET 11 support. -->
+    <PackageVersion Include="Lib.Harmony" Version="3.0.0-rc.10" />
+    <!-- IL weaving -->
+    <PackageVersion Include="Mono.Cecil" Version="0.11.6" />
+    <!-- Tests -->
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <!-- Tests in Visual Studio (MultipleInheritance.VisualStudio.Tests): its automation interface. -->
+    <PackageVersion Include="envdte80" Version="18.13.1091" />
+    <PackageVersion Include="envdte90a" Version="18.13.1091" />
+  </ItemGroup>
+</Project>

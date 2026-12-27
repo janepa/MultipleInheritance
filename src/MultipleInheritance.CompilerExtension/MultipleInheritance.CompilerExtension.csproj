@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Teaches the C# compiler that a multiple-inheritance type and its bases are related, so
+    'boat is AmphibiousCar a', 'boat as AmphibiousCar', 'amphibian as Boat' and 'amphibian is Car and Boat'
+    compile as written. Loaded as an analyzer by every Roslyn host (csc, the compiler server, the IDE),
+    it patches a few internal compiler methods at run time with Harmony. On by default; turn it off
+    with <MultipleInheritanceCompilerExtension>false</MultipleInheritanceCompilerExtension>.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <RootNamespace>MultipleInheritance.CompilerExtension</RootNamespace>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <!-- RS1035: this component deliberately loads Harmony (AppDomain.AssemblyResolve, Assembly.Load). -->
+    <NoWarn>$(NoWarn);RS1035</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AdditionalFiles Include="AnalyzerReleases.Shipped.md;AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
+    <!-- Compiled against Harmony's reference assembly; the implementations are embedded below. -->
+    <PackageReference Include="Lib.Harmony" PrivateAssets="all" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Embedded rather than shipped next to the analyzer: IDEs shadow-copy analyzers one file at a time.
+         net8.0 runs on .NET 8 and later (compiler, compiler server, VS Code, VS out-of-process);
+         net472 runs in Visual Studio's own .NET Framework process. -->
+    <EmbeddedResource Include="$(PkgLib_Harmony)\lib\net8.0\0Harmony.dll" LogicalName="Harmony.netcore.dll" />
+    <EmbeddedResource Include="$(PkgLib_Harmony)\lib\net472\0Harmony.dll" LogicalName="Harmony.netfx.dll" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\DeclaredBases.cs" Link="DeclaredBases.cs" />
+    <Compile Include="..\Shared\GenericViews.cs" Link="GenericViews.cs" />
+    <Compile Include="..\Shared\SymbolExtensions.cs" Link="SymbolExtensions.cs" />
+  </ItemGroup>
+
+</Project>

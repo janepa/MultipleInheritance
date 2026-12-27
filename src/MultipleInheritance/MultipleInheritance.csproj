@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Runtime library: the [Inherits<T>] attribute, the IMultipleInheritance contract
+       and the helpers that woven IL calls instead of isinst/castclass/unbox. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>MultipleInheritance</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The package ships only the DLL, so the PDB goes inside it: with Source Link, users can step into this code. -->
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+</Project>

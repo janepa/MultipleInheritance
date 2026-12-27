@@ -1,0 +1,93 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The JetBrains Rider plugin. Rider checks C# with its own engine (ReSharper's), not with Roslyn, so neither the
+    compiler extension nor an analyzer can reach it. This plugin runs inside Rider's backend and teaches that engine
+    the same rules.
+
+    It is compiled against an installed Rider, so it isn't part of the solution's default build:
+
+      dotnet build src/MultipleInheritance.Rider -c Release -t:BuildRiderPlugin -p:Version=0.2.0
+
+    writes artifacts/rider/MultipleInheritance.Rider.0.2.0.zip (for Rider) and a .nupkg with the same assemblies
+    (for JetBrains' InspectCode, which the tests in tests/MultipleInheritance.Rider.Tests use).
+
+    Properties:
+      RiderSdkPath   folder with JetBrains.ReSharper.*.dll: Rider's lib\ReSharperHost, or the folder of InspectCode.
+      JavacPath      javac 21 or later. Default: the one that comes with Rider, or else the one on the PATH.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>MultipleInheritance.Rider</RootNamespace>
+    <Version>0.1.0</Version>
+    <IsPackable>false</IsPackable>
+    <!-- Harmony ships next to the plugin. -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <!-- MSB3277: Rider's own assemblies disagree about versions of their dependencies. -->
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+    <!-- Only BuildRiderPlugin packs this project, for InspectCode. -->
+    <NuspecFile>InspectCode.nuspec</NuspecFile>
+    <NoPackageAnalysis>true</NoPackageAnalysis>
+    <!-- The Rider release the patches are written for. Rider refuses to load the plugin in any other. -->
+    <RiderVersion>2026.3</RiderVersion>
+    <RiderBuild>263</RiderBuild>
+    <!-- BuildRiderPlugin sets PluginAssemblies to the folder of the built assemblies. -->
+    <NuspecProperties>version=$(Version);build=$(RiderBuild);output=$(PluginAssemblies)</NuspecProperties>
+    <RiderPluginOutput Condition="'$(RiderPluginOutput)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\rider\</RiderPluginOutput>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RiderSdkPath)' == '' and Exists('$(ProgramW6432)\JetBrains')">
+    <_InstalledRider>$([System.IO.Directory]::GetDirectories('$(ProgramW6432)\JetBrains', 'JetBrains Rider $(RiderVersion)*'))</_InstalledRider>
+    <RiderSdkPath Condition="'$(_InstalledRider)' != '' and !$(_InstalledRider.Contains(';'))">$(_InstalledRider)\lib\ReSharperHost</RiderSdkPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" />
+    <Compile Include="..\Shared\GenericViews.cs" Link="GenericViews.cs" />
+    <Compile Include="..\Shared\PluginVersion.cs" Link="PluginVersion.cs" />
+    <Reference Include="$(RiderSdkPath)\JetBrains.*.dll" Exclude="$(RiderSdkPath)\JetBrains.*.Worker*.dll;$(RiderSdkPath)\JetBrains.Annotations.dll" Private="false" />
+  </ItemGroup>
+
+  <Target Name="_CheckRiderSdk" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(RiderSdkPath)\JetBrains.ReSharper.Psi.CSharp.dll')"
+           Text="Rider $(RiderVersion) was not found (or several are installed). Set RiderSdkPath to the lib\ReSharperHost folder of Rider $(RiderVersion)." />
+  </Target>
+
+  <Target Name="BuildRiderPlugin" DependsOnTargets="Build">
+    <PropertyGroup>
+      <_Stage>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'plugin'))</_Stage>
+      <_Bundled>$([MSBuild]::NormalizePath('$(RiderSdkPath)', '..', '..', 'jbr', 'bin', 'javac.exe'))</_Bundled>
+      <JavacPath Condition="'$(JavacPath)' == '' and Exists('$(_Bundled)')">$(_Bundled)</JavacPath>
+      <JavacPath Condition="'$(JavacPath)' == ''">javac</JavacPath>
+
+      <_PluginXml>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/Rider/META-INF/plugin.xml').Replace('__VERSION__', '$(Version)').Replace('__BUILD__', '$(RiderBuild)'))</_PluginXml>
+      <!-- The library's icon. Rider and JetBrains Marketplace want an SVG of 40 by 40. -->
+      <_PluginIcon>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../assets/icon.svg').Replace('width="256" height="256">', 'width="40" height="40">'))</_PluginIcon>
+    </PropertyGroup>
+    <ItemGroup>
+      <_PluginAssembly Include="$(TargetPath);$(TargetDir)0Harmony.dll" />
+      <_PluginNotice Include="..\..\LICENSE.txt;..\..\NOTICE.txt;..\..\THIRD-PARTY-NOTICES.md" />
+      <_JavaSource Include="Rider\**\*.java" />
+    </ItemGroup>
+
+    <RemoveDir Directories="$(_Stage)" />
+    <MakeDir Directories="$(_Stage)jar\META-INF;$(_Stage)classes;$(_Stage)zip\MultipleInheritance\lib;$(RiderPluginOutput)" />
+
+    <!-- Rider plugin: lib/ holds the part for the front end (Java), dotnet/ the part for the backend. -->
+    <Exec Command="&quot;$(JavacPath)&quot; --release 21 -proc:none -d &quot;$(_Stage)classes&quot; @(_JavaSource->'&quot;%(FullPath)&quot;', ' ')" />
+    <!-- The stubs in Rider/stubs only stand in for Rider's own classes; they are not shipped. -->
+    <Copy SourceFiles="$(_Stage)classes\org\janepa\multipleinheritance\BackendEnvironment.class;Rider\org\janepa\multipleinheritance\AssembliesToCompile.txt" DestinationFolder="$(_Stage)jar\org\janepa\multipleinheritance" />
+    <WriteLinesToFile File="$(_Stage)jar\META-INF\plugin.xml" Lines="$([MSBuild]::Escape('$(_PluginXml)'))" Overwrite="true" />
+    <Error Condition="!$(_PluginIcon.Contains('width=&quot;40&quot;'))" Text="assets/icon.svg must start with an svg element that ends in: width=&quot;256&quot; height=&quot;256&quot;&gt;" />
+    <WriteLinesToFile File="$(_Stage)jar\META-INF\pluginIcon.svg" Lines="$([MSBuild]::Escape('$(_PluginIcon)'))" Overwrite="true" />
+    <ZipDirectory SourceDirectory="$(_Stage)jar" DestinationFile="$(_Stage)zip\MultipleInheritance\lib\MultipleInheritance.Rider.jar" Overwrite="true" />
+    <Copy SourceFiles="@(_PluginAssembly)" DestinationFolder="$(_Stage)zip\MultipleInheritance\dotnet" />
+    <Copy SourceFiles="@(_PluginNotice)" DestinationFolder="$(_Stage)zip\MultipleInheritance" />
+    <ZipDirectory SourceDirectory="$(_Stage)zip" DestinationFile="$(RiderPluginOutput)MultipleInheritance.Rider.$(Version).zip" Overwrite="true" />
+
+    <!-- The same assemblies as an InspectCode extension. -->
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Pack" Properties="Configuration=$(Configuration);NoBuild=true;IsPackable=true;PackageOutputPath=$(RiderPluginOutput);PluginAssemblies=$(TargetDir)" />
+    <Message Importance="high" Text="MultipleInheritance.Rider -> $([MSBuild]::NormalizePath('$(RiderPluginOutput)MultipleInheritance.Rider.$(Version).zip'))" />
+  </Target>
+
+</Project>

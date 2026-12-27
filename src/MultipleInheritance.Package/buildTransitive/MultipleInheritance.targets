@@ -1,0 +1,23 @@
+<Project>
+
+  <!--
+    A project that references a library using MultipleInheritance gets the library's types, so it needs the
+    same type-test support: the rewrite and weave steps, and the analyzers. NuGet passes the runtime on to
+    such a project but not the analyzers, so they are added here unless the project already has them.
+  -->
+  <Import Project="..\build\MultipleInheritance.targets" />
+
+  <Target Name="_MultipleInheritanceTransitiveAnalyzers"
+          BeforeTargets="_MultipleInheritanceCompilerExtensionOptOut;CoreCompile"
+          DependsOnTargets="ResolveLockFileAnalyzers">
+    <PropertyGroup>
+      <_MultipleInheritanceHasAnalyzers>@(Analyzer->AnyHaveMetadataValue('Filename', 'MultipleInheritance.SourceGenerator'))</_MultipleInheritanceHasAnalyzers>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_MultipleInheritanceHasAnalyzers)' != 'true'">
+      <Analyzer Include="$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\analyzers\dotnet\cs\MultipleInheritance.SourceGenerator.dll'))" />
+      <Analyzer Include="$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\analyzers\dotnet\cs\MultipleInheritance.CompilerExtension.dll'))" />
+      <Analyzer Include="$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\analyzers\dotnet\cs\MultipleInheritance.CodeFixes.dll'))" />
+    </ItemGroup>
+  </Target>
+
+</Project>

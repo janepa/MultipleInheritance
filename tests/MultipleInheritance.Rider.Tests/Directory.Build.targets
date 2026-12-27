@@ -1,0 +1,6 @@
+<Project>
+  <!-- The compiler doesn't look inside methods while a declaration is wrong, so it runs a second time without these. -->
+  <ItemGroup Condition="'$(WithoutDeclarations)' == 'true'">
+    <Compile Remove="Declarations.cs" />
+  </ItemGroup>
+</Project>

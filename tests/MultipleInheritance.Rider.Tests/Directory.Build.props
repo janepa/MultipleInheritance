@@ -1,0 +1,12 @@
+<Project>
+  <!-- These projects use the packed NuGet package, as a user's project does, so nothing comes from the repository's own props. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' != 'NoPackage'">
+    <PackageReference Include="MultipleInheritance" Version="$(PackageUnderTest)" />
+  </ItemGroup>
+</Project>

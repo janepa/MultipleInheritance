@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>MultipleInheritance.Examples</RootNamespace>
+    <!-- Lets you inspect the generated code under obj\Generated. -->
+    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Runtime: [Inherits<T>], IMultipleInheritance and the helpers woven IL calls. -->
+    <ProjectReference Include="..\..\src\MultipleInheritance\MultipleInheritance.csproj" />
+    <!-- Source generator. -->
+    <ProjectReference Include="..\..\src\MultipleInheritance.SourceGenerator\MultipleInheritance.SourceGenerator.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <!-- Compiler extension: 'boat is AmphibiousCar a', 'amphibian as Boat', 'is Car and Boat' compile as written.
+         On by default; <MultipleInheritanceCompilerExtension>false</…> turns it off. -->
+    <ProjectReference Include="..\..\src\MultipleInheritance.CompilerExtension\MultipleInheritance.CompilerExtension.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <!-- IDE quick fixes for the type tests C# cannot accept (Ctrl+. on CS0039 / CS8121 / MI0008). -->
+    <ProjectReference Include="..\..\src\MultipleInheritance.CodeFixes\MultipleInheritance.CodeFixes.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <!-- Only for build ordering: the weaver must exist before this project compiles. -->
+    <ProjectReference Include="..\..\src\MultipleInheritance.Weaver\MultipleInheritance.Weaver.csproj"
+                      ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+
+  <Import Project="..\..\src\MultipleInheritance.Weaver\build\MultipleInheritance.Weaver.targets" />
+
+</Project>

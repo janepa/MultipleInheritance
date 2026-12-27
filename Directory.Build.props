@@ -1,0 +1,23 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- Shared by every assembly and the package. -->
+  <PropertyGroup>
+    <Authors>Jane Pop-Andov</Authors>
+    <Company>Jane Pop-Andov</Company>
+    <Copyright>Copyright 2026 Jane Pop-Andov</Copyright>
+    <Product>MultipleInheritance</Product>
+
+    <!-- Source Link (built into the .NET SDK): debuggers fetch the exact source from GitHub, and the package
+         records the repository URL and commit, taken from git. -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <!-- Reproducible builds on CI: paths in PDBs are normalized. -->
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,84 @@
+# Tests the JetBrains Rider plugin together with the NuGet package. It runs:
+#   - on pushes to main and pull requests that change something the plugin depends on. The plugin repeats the
+#     compiler extension's rules, so a change to the package can break it too;
+#   - as part of a release (release.yml), which puts the plugin in the package.
+# With a version, it also builds the plugin and attaches it to the run. To try an unreleased plugin, run this workflow
+# by hand with a version, and install the zip in Rider: Settings | Plugins | gear icon | Install Plugin from Disk.
+name: Rider plugin
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'src/**'
+      - '!src/MultipleInheritance.CodeFixes/**'   # Rider doesn't use it
+      - 'tests/MultipleInheritance.Rider.Tests/**'
+      - 'Directory.*'
+      - 'global.json'
+      - '.github/workflows/rider.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Also build the plugin, with this version (such as 1.0.1)
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        description: Also build the plugin, with this version
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  test:
+    name: Test the plugin
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-java@v6   # the plugin's part for Rider's front end
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # InspectCode has the same C# engine as Rider: the plugin is compiled against it and tested on it. Its version is
+      # the Rider version the plugin supports (RiderVersion in MultipleInheritance.Rider.csproj).
+      - name: Install InspectCode
+        run: dotnet tool install JetBrains.ReSharper.GlobalTools --version 2026.3.2 --tool-path artifacts/inspectcode
+
+      - name: Test the plugin
+        run: tests/MultipleInheritance.Rider.Tests/Test-RiderPlugin.ps1 -ToolPath artifacts/inspectcode
+
+      - name: Test the package in Rider's builds
+        run: tests/MultipleInheritance.Rider.Tests/Test-RiderPackage.ps1
+
+      - name: Build the plugin
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $engine = Get-ChildItem artifacts/inspectcode -Recurse -Filter JetBrains.CommandLine.Products.dll | Select-Object -First 1
+          dotnet build src/MultipleInheritance.Rider -c Release -t:BuildRiderPlugin "-p:RiderSdkPath=$($engine.DirectoryName)" "-p:Version=$env:VERSION"
+
+      - name: Attach the plugin to the run
+        if: inputs.version != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: rider-plugin
+          path: artifacts/rider/*.zip
+          if-no-files-found: error

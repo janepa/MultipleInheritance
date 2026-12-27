@@ -1,0 +1,39 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+    <File Path="README.md" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/MultipleInheritance/MultipleInheritance.csproj" />
+    <Project Path="src/MultipleInheritance.SourceGenerator/MultipleInheritance.SourceGenerator.csproj" />
+    <Project Path="src/MultipleInheritance.CompilerExtension/MultipleInheritance.CompilerExtension.csproj" />
+    <Project Path="src/MultipleInheritance.CodeFixes/MultipleInheritance.CodeFixes.csproj" />
+    <Project Path="src/MultipleInheritance.Weaver/MultipleInheritance.Weaver.csproj" />
+    <Project Path="src/MultipleInheritance.Rider/MultipleInheritance.Rider.csproj">
+      <Build Project="false" />
+    </Project>
+    <Project Path="src/MultipleInheritance.Package/MultipleInheritance.Package.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MultipleInheritance.RiderIde.Tests/MultipleInheritance.RiderIde.Tests.csproj">
+      <Build Project="false" />
+    </Project>
+    <Project Path="tests/MultipleInheritance.Tests/MultipleInheritance.Tests.csproj" />
+    <Project Path="tests/MultipleInheritance.VSCode.Tests/MultipleInheritance.VSCode.Tests.csproj">
+      <Build Project="false" />
+    </Project>
+    <Project Path="tests/MultipleInheritance.VisualStudio.Tests/MultipleInheritance.VisualStudio.Tests.csproj">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/tests/ShippingCompany/">
+    <File Path="tests/ShippingCompany/Report.txt" />
+    <Project Path="tests/ShippingCompany/ShippingCompany.App/ShippingCompany.App.csproj" />
+    <Project Path="tests/ShippingCompany/ShippingCompany.Core/ShippingCompany.Core.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/MultipleInheritance.Examples/MultipleInheritance.Examples.csproj" />
+  </Folder>
+</Solution>
