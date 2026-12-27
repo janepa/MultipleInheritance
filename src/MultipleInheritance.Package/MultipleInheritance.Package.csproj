@@ -54,7 +54,7 @@
     <None Include="..\MultipleInheritance.Weaver\build\MultipleInheritance.Weaver.targets" Pack="true" PackagePath="build\" />
     <None Include="buildTransitive\MultipleInheritance.targets" Pack="true" PackagePath="buildTransitive\" />
     <None Include="$(RiderPlugin)" Condition="'$(RiderPlugin)' != ''" Pack="true" PackagePath="rider\" />
-    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
     <None Include="..\..\assets\icon.png" Pack="true" PackagePath="\" />
     <None Include="..\..\NOTICE.txt" Pack="true" PackagePath="\" />
     <None Include="..\..\THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
