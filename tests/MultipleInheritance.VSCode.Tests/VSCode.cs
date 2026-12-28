@@ -28,6 +28,7 @@ public sealed class VSCode : IAsyncLifetime
     private static readonly string[] Extensions = ["ms-dotnettools.csharp", "ms-dotnettools.vscode-dotnet-runtime"];
 
     private static readonly string Work = Path.Combine(SampleSolution.Repository, "artifacts", "vscode-tests");
+    private static readonly Lazy<string> ProgramFile = new(Find); // once, because ForgetOtherInstances clears VSCODE_FOLDER
     private static readonly Lazy<string> ExtensionsFolder = new(CopyExtensions);
     private static int s_count;
 
@@ -74,7 +75,7 @@ public sealed class VSCode : IAsyncLifetime
         File.WriteAllText(Path.Combine(driver, "pipe.txt"), $@"\\.\pipe\{_pipeName}");
         _pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
-        string program = Find();
+        string program = ProgramFile.Value;
         ForgetOtherInstances();
         _process = HiddenDesktop.Start(program, string.Join(" ",
             $"\"--user-data-dir={Path.Combine(work, "user")}\"",
