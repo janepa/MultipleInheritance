@@ -310,6 +310,29 @@ public sealed class GenericLibraryTests : IDisposable
     }
 
     /// <summary>A debugger needs the names of the variables, and a stack trace the lines and the names of async methods.</summary>
+    /// <summary>Code that registers every type of an assembly usually leaves out those of the compiler.</summary>
+    [Fact]
+    public void TheCopyOfAType_IsMarkedAsGenerated() => Assert.Equal("Dock`1", Run("""
+        using System.Linq;
+        using System.Runtime.CompilerServices;
+        using MultipleInheritance;
+
+        public partial class AmphibiousCar : Car, Boat { }
+
+        public class Dock<T> where T : Boat { public T? Moored; }
+
+        public static class Program
+        {
+            public static string Main()
+            {
+                object dock = new Dock<AmphibiousCar>();
+                if (dock.GetType() == typeof(Dock<>)) return "";
+                return string.Join(" ", typeof(Program).Assembly.GetExportedTypes()
+                    .Where(t => t.Name.StartsWith("Dock") && !t.IsDefined(typeof(CompilerGeneratedAttribute), false)).Select(t => t.Name));
+            }
+        }
+        """));
+
     [Fact]
     public void AHiddenCopyCanBeDebugged()
     {

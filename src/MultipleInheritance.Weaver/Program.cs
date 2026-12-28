@@ -109,7 +109,7 @@ internal static class Program
 
     /// <summary>
     /// The response file has one <c>key=value</c> per line: projectDir, outDir, removedList,
-    /// addedList, langVersion, defines, nullable, unsafe, and repeated src / ref (<c>aliases|path</c>) / analyzer /
+    /// addedList, langVersion, defines, nullable, unsafe, assemblyName, keyFile, and repeated src / ref (<c>aliases|path</c>) / analyzer /
     /// additional / config entries.
     /// </summary>
     private static int RunRewrite(string rsp)
@@ -147,14 +147,18 @@ internal static class Program
 
         WarnAboutNewerSyntax(trees, settings["compilerDir"].FirstOrDefault());
 
+        // The name and the key let the project see the internal types of one that has InternalsVisibleTo for it.
+        string? keyFile = settings["keyFile"].FirstOrDefault(k => k.Length > 0);
         var compilation = CSharpCompilation.Create(
-            "MultipleInheritanceRewrite",
+            settings["assemblyName"].FirstOrDefault(n => n.Length > 0) ?? "MultipleInheritanceRewrite",
             trees,
             settings["ref"].Select(Reference).OfType<MetadataReference>(),
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: ParseNullable(settings["nullable"].FirstOrDefault()),
-                allowUnsafe: string.Equals(settings["unsafe"].FirstOrDefault(), "true", StringComparison.OrdinalIgnoreCase)));
+                allowUnsafe: string.Equals(settings["unsafe"].FirstOrDefault(), "true", StringComparison.OrdinalIgnoreCase),
+                cryptoKeyFile: keyFile is null ? null : Path.GetFullPath(keyFile, projectDir),
+                publicSign: keyFile is not null)); // the public key is enough
 
         // Bind like the real compiler: with the multiple-inheritance type rules, unless the project opted
         // out (each compilation checks its own defines).

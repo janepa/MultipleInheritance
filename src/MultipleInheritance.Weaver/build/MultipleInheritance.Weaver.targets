@@ -133,6 +133,9 @@
       <_MultipleInheritanceRewriteLine Include="defines=$(DefineConstants.Replace(';', ','))" />
       <_MultipleInheritanceRewriteLine Include="nullable=$(Nullable)" />
       <_MultipleInheritanceRewriteLine Include="unsafe=$(AllowUnsafeBlocks)" />
+      <!-- What another project's InternalsVisibleTo names. -->
+      <_MultipleInheritanceRewriteLine Include="assemblyName=$(AssemblyName)" />
+      <_MultipleInheritanceRewriteLine Include="keyFile=$(KeyOriginatorFile)" />
       <_MultipleInheritanceRewriteLine Include="@(Compile->'src=%(Identity)')" />
       <_MultipleInheritanceRewriteLine Include="@(ReferencePath->'ref=%(Aliases)|%(FullPath)')" />
       <!-- The project's other source generators, for type tests on members that they write. -->

@@ -92,6 +92,13 @@ internal sealed partial class GenericCopies
                 }
 
                 CopyAttributes(original, copy);
+
+                // It has to be public for other projects, but code that looks through an assembly for types to register
+                // usually leaves out those of the compiler.
+                if (original.CustomAttributes.All(a => a.AttributeType.FullName != "System.Runtime.CompilerServices.CompilerGeneratedAttribute"))
+                {
+                    AddAttribute(copy, "System.Runtime.CompilerServices", "CompilerGeneratedAttribute");
+                }
             }
         }
     }

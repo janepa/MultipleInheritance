@@ -118,7 +118,7 @@ public sealed class Rider : IAsyncLifetime
     {
         string folder = Path.Combine(_work, "completion");
         string last = CompletionCase.All[^1].PathIn(Solution);
-        for (var total = Stopwatch.StartNew(); total.Elapsed < TimeSpan.FromMinutes(1) && await File.ReadAllTextAsync(last) == CompletionCase.All[^1].Code; await Task.Delay(200))
+        for (var total = Stopwatch.StartNew(); total.Elapsed < TimeSpan.FromMinutes(1) && !await IsEdited(); await Task.Delay(200))
         {
         }
 
@@ -126,6 +126,18 @@ public sealed class Rider : IAsyncLifetime
         foreach (string report in reports.Order())
         {
             CompletionLists.Add([.. JsonNode.Parse(await File.ReadAllTextAsync(report))!["items"]!.AsArray().Select(i => i!["name"]!.GetValue<string>())]);
+        }
+
+        async Task<bool> IsEdited()
+        {
+            try
+            {
+                return await File.ReadAllTextAsync(last) != CompletionCase.All[^1].Code;
+            }
+            catch (IOException)
+            {
+                return false; // Rider is saving it
+            }
         }
     }
 

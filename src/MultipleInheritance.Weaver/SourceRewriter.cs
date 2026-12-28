@@ -50,6 +50,7 @@ public static class SourceRewriter
     private const string AsObject = "(new " + InputTypeName + "(";
     private const string AsObjectEnd = ").Value)";
     private const string SameObject = "global::MultipleInheritance.InheritanceRuntime.IsSameObject";
+    private const string CopyStruct = "(global::MultipleInheritance.InheritanceRuntime.CopyStruct(";
     private const string ExtensionsNamespace = "MultipleInheritance.Rewriting";
 
     public static IReadOnlyList<RewrittenDocument> Rewrite(CSharpCompilation compilation, CancellationToken ct = default) => Rewrite(compilation, null, ct);
@@ -76,7 +77,7 @@ public static class SourceRewriter
         }
 
         SyntaxTree[] trees = compilation.SyntaxTrees.AsParallel().AsOrdered().WithCancellation(ct)
-            .Where(tree => HasTypeTests(tree.GetRoot(ct)) || ComparesParts(tree))
+            .Where(tree => HasTypeTests(tree.GetRoot(ct)) || ComparesPartsOrCopies(tree))
             .ToArray();
         List<(SemanticModel Model, List<TextSpan> Errors)> files = Bind(generated);
 
@@ -94,11 +95,15 @@ public static class SourceRewriter
             .OfType<RewrittenDocument>()
             .ToList();
 
-        bool ComparesParts(SyntaxTree tree)
+        bool ComparesPartsOrCopies(SyntaxTree tree)
         {
             SemanticModel? model = null;
-            return tree.GetRoot(ct).DescendantNodes().OfType<BinaryExpressionSyntax>()
-                .Any(b => MayComparePartsOf(b) && ComparesPartsOf(b, model ??= generated.GetSemanticModel(tree), universe, ct));
+            return tree.GetRoot(ct).DescendantNodes().Any(n => n switch
+            {
+                BinaryExpressionSyntax b => MayComparePartsOf(b) && ComparesPartsOf(b, model ??= generated.GetSemanticModel(tree), universe, ct),
+                WithExpressionSyntax w => CopiesClassBases(w, model ??= generated.GetSemanticModel(tree), universe, ct),
+                _ => false,
+            });
         }
 
         List<(SemanticModel, List<TextSpan>)> Bind(Compilation compilation) => trees.AsParallel().AsOrdered().WithCancellation(ct)
@@ -134,6 +139,15 @@ public static class SourceRewriter
         && model.GetTypeInfo(comparison.Right, ct).Type is { } right
         && universe.MayBePartsOfOneObject(left, right)
         && model.GetSymbolInfo(comparison, ct).Symbol is IMethodSymbol { MethodKind: MethodKind.BuiltinOperator, Parameters: [{ Type.SpecialType: SpecialType.System_Object }, _] };
+
+    /// <summary>
+    /// <c>raft with { Draft = 5 }</c> on a struct that inherits from a class: C# copies the struct field by field, so the
+    /// copy would have the same Boat.
+    /// </summary>
+    private static bool CopiesClassBases(WithExpressionSyntax with, SemanticModel model, Universe universe, CancellationToken ct) =>
+        model.GetTypeInfo(with.Expression, ct).Type is { IsRefLikeType: false } type
+        && (type is ITypeParameterSymbol { HasValueTypeConstraint: true } || (type.IsValueType && universe.IsMultipleInheritance(type)
+            && universe.Reach(type).Any(r => r is { TypeKind: TypeKind.Class, SpecialType: SpecialType.None })));
 
     /// <summary>All multiple-inheritance types visible to the compilation and what they can be tested as.</summary>
     private sealed class Universe
@@ -327,6 +341,12 @@ public static class SourceRewriter
     {
         private readonly List<Edit> _edits = [];
 
+        /// <summary>
+        /// Without the compiler extension, the compiler also prunes tests of one member in different arms:
+        /// <c>{ Vehicle: Boat { Draft: &gt; 2 } } =&gt; …, { Vehicle: Car } =&gt; …</c>.
+        /// </summary>
+        private readonly bool _comparesArms = root.SyntaxTree.Options.PreprocessorSymbolNames.Contains(CompilerExtension.CompilerExtension.OptOutSymbol);
+
         /// <summary>'and' patterns already seen as part of a longer chain.</summary>
         private readonly HashSet<BinaryPatternSyntax> _chains = [];
 
@@ -348,7 +368,7 @@ public static class SourceRewriter
             {
                 // Code with errors is left as it is, so the build reports exactly what the IDE reports
                 // (moving a test onto 'object' would otherwise hide e.g. CS8121 for an impossible test).
-                if (node is IsPatternExpressionSyntax or SwitchExpressionSyntax or SwitchStatementSyntax or SubpatternSyntax or BinaryExpressionSyntax or BinaryPatternSyntax
+                if (node is IsPatternExpressionSyntax or SwitchExpressionSyntax or SwitchStatementSyntax or SubpatternSyntax or BinaryExpressionSyntax or BinaryPatternSyntax or WithExpressionSyntax
                     && errors.Any(e => node.Span.IntersectsWith(e)))
                 {
                     continue;
@@ -361,6 +381,11 @@ public static class SourceRewriter
                         if (PatternInput(governing) is { } type && universe.CanCorrelate(type, TestedTypes(Leaves(node))))
                         {
                             RewriteConstruct(node, governing, type);
+                        }
+
+                        if (canUseExtensions && _comparesArms)
+                        {
+                            usesExtensions |= RewriteMembers(node);
                         }
 
                         break;
@@ -392,6 +417,10 @@ public static class SourceRewriter
                         _edits.Add(new Edit(comparison.OperatorToken.SpanStart, ",", IsOpen: true, 0, comparison.OperatorToken.Span.Length));
                         break;
 
+                    case WithExpressionSyntax with when CopiesClassBases(with, model, universe, ct):
+                        Wrap(with.Expression, CopyStruct, "))");
+                        break;
+
                     case BinaryPatternSyntax chain when canUseExtensions && chain.IsKind(SyntaxKind.AndPattern) && _chains.Add(chain):
                         if (RewriteAndChain(chain))
                         {
@@ -400,13 +429,8 @@ public static class SourceRewriter
 
                         break;
 
-                    case SubpatternSyntax subpattern when canUseExtensions:
-                        if (PatternInput(subpattern.Pattern) is { } memberType
-                            && universe.CanCorrelate(memberType, TestedTypes(Flatten(subpattern.Pattern))))
-                        {
-                            RewriteSubpattern(subpattern.Pattern, memberType);
-                            usesExtensions = true;
-                        }
+                    case SubpatternSyntax subpattern when canUseExtensions && !_comparesArms:
+                        usesExtensions |= RewriteMember([subpattern.Pattern]);
 
                         break;
                 }
@@ -801,24 +825,114 @@ public static class SourceRewriter
         }
 
         /// <summary>
-        /// <c>{ Vehicle: A or B }</c> → <c>{ Vehicle: { __TypeTests.Value: A } or { __TypeTests.Next.Value: B } }</c>.
-        /// Only type tests are moved; other tests (null, constants, relational) stay on the member.
+        /// Every member, tuple element and list element that the patterns of a construct test, across all its arms. An element
+        /// of a list counts as any other one of it: its index may be from the start or from the end.
         /// </summary>
-        private void RewriteSubpattern(PatternSyntax pattern, ITypeSymbol input)
+        private bool RewriteMembers(SyntaxNode construct)
         {
-            string? narrowType = NarrowType(input);
-            int index = 0;
-            foreach (SyntaxNode leaf in Flatten(pattern))
+            var members = new Dictionary<string, List<PatternSyntax>>(StringComparer.Ordinal);
+            foreach (PatternSyntax pattern in Leaves(construct).OfType<PatternSyntax>())
             {
-                if (LeafType(leaf) is null)
+                Collect(pattern, "");
+            }
+
+            bool rewritten = false;
+            foreach (List<PatternSyntax> patterns in members.Values)
+            {
+                rewritten |= RewriteMember(patterns);
+            }
+
+            return rewritten;
+
+            void Collect(PatternSyntax pattern, string path)
+            {
+                switch (pattern)
                 {
-                    continue;
+                    case ParenthesizedPatternSyntax p:
+                        Collect(p.Pattern, path);
+                        break;
+                    case UnaryPatternSyntax u:
+                        Collect(u.Pattern, path);
+                        break;
+                    case BinaryPatternSyntax b:
+                        Collect(b.Left, path);
+                        Collect(b.Right, path);
+                        break;
+                    case RecursivePatternSyntax r:
+                        SeparatedSyntaxList<SubpatternSyntax> elements = r.PositionalPatternClause?.Subpatterns ?? default;
+                        for (int i = 0; i < elements.Count; i++)
+                        {
+                            Add(elements[i].Pattern, $"{path}.({i})");
+                        }
+
+                        // '{ Owner.Vehicle: Car }' is '{ Owner: { Vehicle: Car } }'.
+                        foreach (SubpatternSyntax member in r.PropertyPatternClause?.Subpatterns ?? default)
+                        {
+                            Add(member.Pattern, path + "." + string.Concat(member.ExpressionColon?.Expression.DescendantTokens().Select(t => t.ValueText) ?? []));
+                        }
+
+                        break;
+                    case ListPatternSyntax list:
+                        foreach (PatternSyntax element in list.Patterns)
+                        {
+                            Add(element, path + ".[]");
+                        }
+
+                        break;
+                    case SlicePatternSyntax { Pattern: { } slice }:
+                        Collect(slice, path + "[..]");
+                        break;
+                }
+            }
+
+            void Add(PatternSyntax pattern, string path)
+            {
+                if (!members.TryGetValue(path, out List<PatternSyntax>? patterns))
+                {
+                    members.Add(path, patterns = []);
                 }
 
-                bool narrow = narrowType is not null && DependsOnInputType(leaf);
-                string path = $"__TypeTests.{string.Concat(Enumerable.Repeat("Next.", index++))}Value: ";
-                Wrap(leaf, "{ " + path + (narrow ? narrowType + " and (" : ""), narrow ? ") }" : " }");
+                patterns.Add(pattern);
+                Collect(pattern, path);
             }
+        }
+
+        /// <summary>
+        /// <c>{ Vehicle: A or B }</c> → <c>{ Vehicle: { __TypeTests.Value: A } or { __TypeTests.Next.Value: B } }</c>.
+        /// Only type tests are moved; other tests (null, constants, relational) stay on the member. Tests for the same type
+        /// share an input, so that the compiler still knows when they cover everything.
+        /// </summary>
+        /// <param name="patterns">Every pattern for the member.</param>
+        private bool RewriteMember(List<PatternSyntax> patterns)
+        {
+            List<(PatternSyntax Pattern, ITypeSymbol Input)> tested = patterns
+                .Select(p => (Pattern: p, Input: PatternInput(p)!))
+                .Where(p => p.Input is not null)
+                .ToList();
+            List<ITypeSymbol> types = TestedTypes(tested.SelectMany(p => Flatten(p.Pattern)));
+            if (!tested.Select(p => p.Input).Distinct<ITypeSymbol>(SymbolEqualityComparer.Default).Any(input => universe.CanCorrelate(input, types)))
+            {
+                return false;
+            }
+
+            foreach ((PatternSyntax pattern, ITypeSymbol input) in tested)
+            {
+                string? narrowType = NarrowType(input);
+                foreach (SyntaxNode leaf in Flatten(pattern))
+                {
+                    if (LeafType(leaf) is not { } type)
+                    {
+                        continue;
+                    }
+
+                    bool narrow = narrowType is not null && DependsOnInputType(leaf);
+                    int index = types.FindIndex(t => t.IsSameAs(type));
+                    string path = $"__TypeTests.{string.Concat(Enumerable.Repeat("Next.", index))}Value: ";
+                    Wrap(leaf, "{ " + path + (narrow ? narrowType + " and (" : ""), narrow ? ") }" : " }");
+                }
+            }
+
+            return true;
         }
 
         /// <summary>

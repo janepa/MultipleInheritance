@@ -273,8 +273,10 @@ internal static partial class TypeEmitter
                     EmitAttributes(w, @event.GetAttributes().Where(IsObsoleteAttribute), null);
                     w.Line(AccessFor(@event, [@event.Type]) + " " + @static + "event " + @event.Type.ToDisplayString(TypeFormat) + " " + Escape(@event.Name));
                     w.Open();
-                    w.Line(BaseAccessor("add", candidate, subclass, BaseAdderName(@event) + "(value)", Reach(candidate, @event.AddMethod!, receiver, $"{target} += value", "value")));
-                    w.Line(BaseAccessor("remove", candidate, subclass, BaseRemoverName(@event) + "(value)", Reach(candidate, @event.RemoveMethod!, receiver, $"{target} -= value", "value")));
+                    EmitEventAccessors(
+                        w, b, @event, implements: null,
+                        AccessorBody(candidate, subclass, BaseAdderName(@event) + "(value)", Reach(candidate, @event.AddMethod!, receiver, $"{target} += value", "value")),
+                        AccessorBody(candidate, subclass, BaseRemoverName(@event) + "(value)", Reach(candidate, @event.RemoveMethod!, receiver, $"{target} -= value", "value")));
                     w.Close();
                     break;
                 }

@@ -462,13 +462,13 @@ with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFo
 
                     using (Renaming(member))
                     {
-                        EmitInterfaceMember(w, type.ToDisplayString(KeyFormat) + ".", receiver, member);
+                        EmitInterfaceMember(w, b, type.ToDisplayString(KeyFormat) + ".", receiver, member);
                     }
                 }
             }
         }
 
-        private void EmitInterfaceMember(CodeWriter w, string prefix, string receiver, ISymbol member)
+        private void EmitInterfaceMember(CodeWriter w, BaseInfo b, string prefix, string receiver, ISymbol member)
         {
             switch (member)
             {
@@ -509,8 +509,7 @@ with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFo
                     string target = $"{receiver}.{Escape(@event.Name)}";
                     w.Line($"event {@event.Type.ToDisplayString(TypeFormat)} {prefix}{Escape(@event.Name)}");
                     w.Open();
-                    w.Line($"add => {target} += value;");
-                    w.Line($"remove => {target} -= value;");
+                    EmitEventAccessors(w, b, @event, implements: @event, $"{target} += value;", $"{target} -= value;");
                     w.Close();
                     break;
                 }

@@ -273,6 +273,49 @@ public sealed class RecordTests : ProgramTests
         }
         """);
 
+    /// <summary>C# copies a struct field by field, so the copy would have the same Boat.</summary>
+    [Fact]
+    public Task WithOnAStruct_LeavesTheOriginalAsItIs() => Runs("""
+        public interface IFloating
+        {
+            double Draft { get; set; }
+        }
+
+        public partial record struct Raft(int Id) : Boat, IFloating;
+        public readonly partial record struct Fixed(int Id) : Boat;
+        public partial record struct Convoy : Raft;
+        public partial record Fleet : object, Raft;
+
+        static class P
+        {
+            static void Main()
+            {
+                var raft = new Raft(1) { Draft = 1 };
+                Raft deeper = raft with { Draft = 5, Id = 2 };
+                Chk.Eq((1, 1, 5, 2), (raft.Draft, raft.Id, deeper.Draft, deeper.Id));
+                Chk.Eq("6 1", $"{(raft with { Draft = 6 }).Draft} {raft.Draft}");
+                Chk.Eq(7, (raft with { Draft = 7 } with { Id = 3 }).Draft);
+                Chk.Eq(9, Deepen(raft).Draft);
+                Chk.Eq(1, raft.Draft);
+
+                var fixedRaft = new Fixed(1);
+                ((Boat)fixedRaft).Draft = 1;
+                Fixed other = fixedRaft with { Id = 2 };
+                ((Boat)other).Draft = 5;
+                Chk.Eq((1, 5), (fixedRaft.Draft, other.Draft));
+
+                var convoy = new Convoy(new Raft(1)) { Draft = 1 };
+                Convoy convoy2 = convoy with { Draft = 5 };
+                Chk.Eq((1, 5), (convoy.Draft, convoy2.Draft));
+                var fleet = new Fleet(new Raft(1)) { Draft = 1 };
+                Fleet fleet2 = fleet with { Draft = 5 };
+                Chk.Eq((1, 5), (fleet.Draft, fleet2.Draft));
+            }
+
+            static T Deepen<T>(T value) where T : struct, IFloating => value with { Draft = 9 };
+        }
+        """);
+
     [Fact]
     public Task RecordAsEmbeddedBase() => Runs("""
         public record Rb(int Z)

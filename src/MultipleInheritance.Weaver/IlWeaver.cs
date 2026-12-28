@@ -12,7 +12,7 @@ namespace MultipleInheritance.Weaver;
 /// Rewrites every <c>isinst</c>, <c>castclass</c>, <c>unbox.any</c> and <c>unbox</c> in an assembly
 /// into a call to <c>MultipleInheritance.InheritanceRuntime</c>, so type tests also see the bases
 /// embedded by <c>[Inherits&lt;T&gt;]</c>. The same for <c>catch</c>, and for calls to .NET's own code that tests or copies
-/// such objects: <c>Enumerable.OfType</c>, <c>Enumerable.Cast</c> and <c>MemberwiseClone</c>. Before that,
+/// such objects: <c>Enumerable.OfType</c>, <c>Enumerable.Cast</c>, <c>MemberwiseClone</c>, and what compiles expression trees. Before that,
 /// <see cref="GenericCopies"/> makes generic code work with a type that only embeds what a constraint asks for.
 /// <see cref="InheritedAttributes"/> adds the attributes that a type would inherit from its bases.
 /// </summary>
@@ -26,6 +26,7 @@ public static class IlWeaver
     private const string MarkerTypeName = "<MultipleInheritance>Woven";
     private const string RuntimeNamespace = "MultipleInheritance";
     private const string RuntimeTypeName = "InheritanceRuntime";
+    private const string ExpressionsTypeName = "InheritanceExpressions";
 
     /// <summary>What <c>key</c> is when the compiler didn't sign the assembly although it has a public key.</summary>
     public const string NotSigned = "none";
@@ -489,6 +490,7 @@ public static class IlWeaver
             TypeReference obj = module.TypeSystem.Object;
             _module = module;
             _runtimeType = runtimeType;
+            _expressionsType = new TypeReference(RuntimeNamespace, ExpressionsTypeName, module, scope);
             _memberwiseClone = new MethodReference("MemberwiseClone", obj, runtimeType) { HasThis = false };
             _memberwiseClone.Parameters.Add(new ParameterDefinition(obj));
 
@@ -500,12 +502,18 @@ public static class IlWeaver
 
         private readonly ModuleDefinition _module;
         private readonly TypeReference _runtimeType;
+        private readonly TypeReference _expressionsType;
         private readonly MethodReference _memberwiseClone;
         private readonly Dictionary<string, MethodReference> _sequenceHelpers = [with(StringComparer.Ordinal)];
 
         /// <summary>The runtime's version of a .NET method that tests or copies objects itself; null for any other method.</summary>
         public MethodReference? Replacement(MethodReference called)
         {
+            if (called.Name is "Compile" or "AsQueryable")
+            {
+                return ExpressionReplacement(called);
+            }
+
             if (called is { Name: "MemberwiseClone", HasParameters: false } && called.DeclaringType.FullName == "System.Object")
             {
                 return _memberwiseClone;
@@ -529,6 +537,62 @@ public static class IlWeaver
             }
 
             return new GenericInstanceMethod(helper) { GenericArguments = { argument } };
+        }
+
+        /// <summary><c>expression.Compile()</c> and <c>list.AsQueryable()</c>.</summary>
+        private MethodReference? ExpressionReplacement(MethodReference called)
+        {
+            TypeReference declaring = called.DeclaringType.GetElementType();
+            if (called.Name == "Compile" && called.HasThis && declaring.FullName == "System.Linq.Expressions.LambdaExpression" && HasKnownParameters())
+            {
+                var helper = new MethodReference(called.Name, called.ReturnType, _expressionsType) { HasThis = false };
+                helper.Parameters.Add(new ParameterDefinition(declaring));
+                AddParameters(helper);
+                return helper;
+            }
+
+            if (called.Name == "Compile" && called.HasThis && called.DeclaringType is GenericInstanceType { GenericArguments: [var type] }
+                && declaring.FullName == "System.Linq.Expressions.Expression`1" && HasKnownParameters())
+            {
+                return Generic(type, (helper, t) =>
+                {
+                    helper.ReturnType = t;
+                    helper.Parameters.Add(new ParameterDefinition(new GenericInstanceType(declaring) { GenericArguments = { t } }));
+                    AddParameters(helper);
+                });
+            }
+
+            if (called is GenericInstanceMethod { GenericArguments: [var element], ElementMethod: { Parameters: [{ ParameterType: GenericInstanceType source }], ReturnType: GenericInstanceType returned } }
+                && called.Name == "AsQueryable" && declaring.FullName == "System.Linq.Queryable")
+            {
+                return Generic(element, (helper, t) =>
+                {
+                    helper.ReturnType = new GenericInstanceType(returned.ElementType) { GenericArguments = { t } };
+                    helper.Parameters.Add(new ParameterDefinition(new GenericInstanceType(source.ElementType) { GenericArguments = { t } }));
+                });
+            }
+
+            return null;
+
+            // Compile() and Compile(bool preferInterpretation).
+            bool HasKnownParameters() => called.Parameters.Count == 0 || called.Parameters is [{ ParameterType.MetadataType: MetadataType.Boolean }];
+
+            void AddParameters(MethodReference helper)
+            {
+                foreach (ParameterDefinition parameter in called.Parameters)
+                {
+                    helper.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
+                }
+            }
+
+            GenericInstanceMethod Generic(TypeReference argument, Action<MethodReference, GenericParameter> complete)
+            {
+                var helper = new MethodReference(called.Name, _module.TypeSystem.Void, _expressionsType) { HasThis = false };
+                var t = new GenericParameter("T", helper);
+                helper.GenericParameters.Add(t);
+                complete(helper, t);
+                return new GenericInstanceMethod(helper) { GenericArguments = { argument } };
+            }
         }
 
         public MethodReference IsInst { get; }

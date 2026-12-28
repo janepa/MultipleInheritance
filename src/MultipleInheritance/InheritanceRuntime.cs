@@ -165,6 +165,9 @@ public static class InheritanceRuntime
     /// <summary><see cref="IsSameObject"/> where one operand is known not to be null, so that the other isn't either if they are the same.</summary>
     public static bool IsSameObjectNotNull([NotNullWhen(true)] object? left, [NotNullWhen(true)] object? right) => IsSameObject(left, right);
 
+    /// <summary>Whether <paramref name="value"/> is a base embedded in <paramref name="owner"/>.</summary>
+    internal static bool IsOwner(object owner, object? value) => value is not null && Owners.TryGetValue(value, out object? found) && ReferenceEquals(found, owner);
+
     private static object WholeObject(object value)
     {
         // The depth guard only protects against misuse, as in FindBase.
@@ -252,6 +255,23 @@ public static class InheritanceRuntime
         return CanCopy.GetValue(original.GetType(), static type => IsSafeToCopy(type)) is true ? (T)MemberwiseClone(original) : original;
     }
 
+    /// <summary>
+    /// The struct that <c>value with { … }</c> changes: with class bases of its own, which a plain copy of a struct shares
+    /// with the original. The source rewriter calls it.
+    /// </summary>
+    public static T CopyStruct<T>(T value)
+        where T : struct
+    {
+        if (!typeof(IMultipleInheritance).IsAssignableFrom(typeof(T)))
+        {
+            return value;
+        }
+
+        object copy = value;
+        ((IMultipleInheritance)copy).CopyBases(value);
+        return (T)copy;
+    }
+
     private static readonly ConditionalWeakTable<Type, object> CanCopy = [];
 
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "A finalizer is never trimmed from a type that is created.")]
@@ -288,7 +308,7 @@ public static class InheritanceRuntime
     /// cross-cast, like C++ <c>dynamic_cast</c>).
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static object? FindBase(object? value, Type type)
+    internal static object? FindBase(object? value, Type type)
     {
         object? found = FindRelated(value, type);
         if (found is null && value is not null && (type.IsGenericType || value is GenericView))

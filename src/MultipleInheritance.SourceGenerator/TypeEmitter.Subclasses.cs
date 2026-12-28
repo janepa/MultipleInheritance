@@ -650,8 +650,7 @@ internal static partial class TypeEmitter
                 {
                     w.Line($"event {@event.Type.ToDisplayString(TypeFormat)} {Escape(@event.Name)}");
                     w.Open();
-                    w.Line($"add => {subclass}.{BaseAdderName(@event)}(value);");
-                    w.Line($"remove => {subclass}.{BaseRemoverName(@event)}(value);");
+                    EmitEventAccessors(w, b, @event, implements: null, $"{subclass}.{BaseAdderName(@event)}(value);", $"{subclass}.{BaseRemoverName(@event)}(value);");
                     w.Close();
                     break;
                 }
@@ -729,8 +728,10 @@ internal static partial class TypeEmitter
                     string target = $"{field}.{Escape(@event.Name)}";
                     w.Line($"sealed event {@event.Type.ToDisplayString(TypeFormat)} {Escape(@event.Name)}");
                     w.Open();
-                    w.Line(BaseAccessor("add", candidate, subclass, BaseAdderName(@event) + "(value)", Reach(candidate, @event.AddMethod!, field, $"{target} += value", "value")));
-                    w.Line(BaseAccessor("remove", candidate, subclass, BaseRemoverName(@event) + "(value)", Reach(candidate, @event.RemoveMethod!, field, $"{target} -= value", "value")));
+                    EmitEventAccessors(
+                        w, candidate.Base, @event, implements: null,
+                        AccessorBody(candidate, subclass, BaseAdderName(@event) + "(value)", Reach(candidate, @event.AddMethod!, field, $"{target} += value", "value")),
+                        AccessorBody(candidate, subclass, BaseRemoverName(@event) + "(value)", Reach(candidate, @event.RemoveMethod!, field, $"{target} -= value", "value")));
                     w.Close();
                     break;
                 }
@@ -778,9 +779,16 @@ internal static partial class TypeEmitter
             BaseAccessor("set", candidate, subclass, property.IsIndexer ? $"{BaseSetterName}({values})" : BaseCallName(property) + " = value", plain);
 
         private static string BaseAccessor(string accessor, Candidate candidate, string? subclass, string own, string plain) =>
-            subclass is null ? $"{accessor} => {plain};"
-            : candidate.Base.IsAlwaysSubclass ? $"{accessor} => {subclass}.{own};"
-            : $$"""{{accessor}} { if ({{subclass}} is { } __subclass) { __subclass.{{own}}; } else { {{plain}}; } }""";
+            Accessor(accessor, AccessorBody(candidate, subclass, own, plain));
+
+        /// <summary>The statement of an accessor that returns nothing.</summary>
+        private static string AccessorBody(Candidate candidate, string? subclass, string own, string plain) =>
+            subclass is null ? $"{plain};"
+            : candidate.Base.IsAlwaysSubclass ? $"{subclass}.{own};"
+            : $$"""if ({{subclass}} is { } __subclass) { __subclass.{{own}}; } else { {{plain}}; }""";
+
+        private static string Accessor(string accessor, string body) =>
+            body.StartsWith("if (", System.StringComparison.Ordinal) ? $$"""{{accessor}} { {{body}} }""" : $"{accessor} => {body}";
 
         private static string BaseCallName(ISymbol member) => $"__Base_{member.Name}";
 

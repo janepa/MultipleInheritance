@@ -178,7 +178,7 @@ internal static partial class TypeEmitter
                 }
 
                 // Not in a class: a copy of the object gets a copy of the base (see EmitCopyBases).
-                bool readOnlyField = _targetIsStruct && !b.IsValueType || _targetIsReadOnly;
+                bool readOnlyField = IsReadOnlyField(b);
                 w.Line("[global::System.Diagnostics.DebuggerBrowsable(global::System.Diagnostics.DebuggerBrowsableState.Never)]");
                 string initializer = b.InitializerExpression is null ? "" : " = " + (b.HasSubclass ? $"{b.NewMethodName}(null!)" : b.InitializerExpression);
 
@@ -215,6 +215,7 @@ internal static partial class TypeEmitter
             EmitTryGetBase(w, bases);
             EmitRegisterBases(w, bases);
             EmitCopyBases(w, bases);
+            EmitRelays(w);
             if (_unions)
             {
                 EmitUnionMembers(w, bases, cases);
@@ -298,12 +299,20 @@ internal static partial class TypeEmitter
         /// </summary>
         private void EmitCopyBases(CodeWriter w, List<BaseInfo> bases)
         {
+            string self = TargetSelfName;
             if (_targetIsStruct)
             {
+                if (!HoldsClassBase(_target))
+                {
+                    return;
+                }
+
+                w.Line($"void {InterfaceName}.CopyBases(object original) => this.{CopyBasesMethodName}(({self})original);");
+                w.Line();
+                EmitCopyOwnBases(w, bases);
                 return;
             }
 
-            string self = TargetSelfName;
             bool inherited = InheritsFromMultipleInheritance(CopyAllBasesMethodName);
             w.Line("void " + InterfaceName + ".CopyBases(object original) => this." + CopyAllBasesMethodName + "(original);");
             w.Line();
@@ -318,27 +327,42 @@ internal static partial class TypeEmitter
             w.Line($"this.{CopyBasesMethodName}(({self})original);");
             w.Close();
             w.Line();
+            EmitCopyOwnBases(w, bases);
+        }
+
+        private void EmitCopyOwnBases(CodeWriter w, List<BaseInfo> bases)
+        {
             w.Line(EditorHidden);
-            w.Line($"private void {CopyBasesMethodName}({self} original)");
+            w.Line($"private void {CopyBasesMethodName}({TargetSelfName} original)");
             w.Open();
-            foreach (BaseInfo b in bases.Where(b => !b.IsValueType))
+            foreach (BaseInfo b in bases.Where(b => !b.IsValueType || HoldsClassBase(b.Type)))
             {
                 string from = $"original.{b.FieldName}";
-                string copy = b.HasSubclass ? $"{b.OverridesName}.{CopyForMethodName}({from}, this)"
+                string copy = b.IsValueType ? $"{RuntimeName}.CopyStruct({from})"
+                    : b.HasSubclass ? $"{b.OverridesName}.{CopyForMethodName}({from}, this)"
                     : b.Type.IsRecord ? $$"""({{from}} is null ? null : {{from}} with { })"""
                     : $"{RuntimeName}.CopyBase({from})";
-                w.Line((b.IsSharedDefault ? $"if (!global::System.Object.ReferenceEquals({from}, {b.InitializerExpression})) " : "")
-                    + "this." + b.StorageName + " = " + copy + ";");
-                if (b.HasOwner)
+
+                // The field of a struct may be readonly, but this is a copy that nobody has seen yet.
+                string field = IsReadOnlyField(b) ? $"global::System.Runtime.CompilerServices.Unsafe.AsRef(in this.{b.StorageName})" : "this." + b.StorageName;
+                w.Line((b.IsSharedDefault ? $"if (!global::System.Object.ReferenceEquals({from}, {b.InitializerExpression})) " : "") + $"{field} = {copy};");
+                if (b.HasOwner && !_targetIsStruct)
                 {
                     // One that stays shared still belongs to the original.
-                    w.Line($"if (!global::System.Object.ReferenceEquals(this.{b.FieldName}, {from})) {RuntimeName}.SetOwner(this.{b.FieldName}, this);");
+                    string setOwner = $"{RuntimeName}.SetOwner(this.{b.FieldName}, this);";
+                    string relays = string.Concat(CopyRelays(b).Select(r => " " + r));
+                    w.Line($"if (!global::System.Object.ReferenceEquals(this.{b.FieldName}, {from})) " + (relays.Length == 0 ? setOwner : $$"""{ {{setOwner}}{{relays}} }"""));
                 }
             }
 
             w.Close();
             w.Line();
         }
+
+        /// <summary>Whether a value of the type has an embedded class, which a plain copy of a struct shares with the original.</summary>
+        private bool HoldsClassBase(INamedTypeSymbol type) => InheritedBases(type).Any(b => !b.IsValueType || HoldsClassBase(b));
+
+        private bool IsReadOnlyField(BaseInfo b) => (_targetIsStruct && !b.IsValueType) || _targetIsReadOnly;
 
         /// <summary>
         /// System.Text.Json refuses the type otherwise, because it is a union. Collections are left out: their elements

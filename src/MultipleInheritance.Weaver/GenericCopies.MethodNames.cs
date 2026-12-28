@@ -292,9 +292,9 @@ internal sealed partial class GenericCopies
         _ => [type],
     };
 
-    private void AddAttribute(MethodDefinition method, string @namespace, string name)
+    private void AddAttribute(ICustomAttributeProvider member, string @namespace, string name)
     {
         var attribute = new TypeReference(@namespace, name, module, module.TypeSystem.CoreLibrary);
-        method.CustomAttributes.Add(new CustomAttribute(new MethodReference(".ctor", module.TypeSystem.Void, attribute) { HasThis = true }));
+        member.CustomAttributes.Add(new CustomAttribute(new MethodReference(".ctor", module.TypeSystem.Void, attribute) { HasThis = true }));
     }
 }

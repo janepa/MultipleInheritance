@@ -303,6 +303,37 @@ public sealed class BuildToolTests : IDisposable
         Assert.Contains("TypeTestInput", File.ReadAllText(rewritten));
     }
 
+    /// <summary>The name and the key of the project decide whether it sees the internal types of another one.</summary>
+    [Theory]
+    [InlineData("App", false, true)]
+    [InlineData("App", true, true)]
+    [InlineData("Other", false, false)]
+    public void Rewrite_SeesTheInternalTypesOfAFriend(string name, bool signed, bool sees)
+    {
+        using var rsa = new RSACryptoServiceProvider(1024);
+        string key = Path.Combine(_folder.FullName, "friend.snk");
+        File.WriteAllBytes(key, rsa.ExportCspBlob(includePrivateParameters: true));
+        var named = CSharpCompilation.Create("Key", options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, cryptoKeyFile: key, publicSign: true));
+        string friend = signed ? "App, PublicKey=" + Convert.ToHexString([.. named.Assembly.Identity.PublicKey]) : "App";
+        string library = Path.Combine(_folder.FullName, "Friendly.dll");
+        Assert.True(CSharpCompilation.Create(
+            "Friendly",
+            [CSharpSyntaxTree.ParseText(/*lang=c#-test*/ $$"""
+                [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("{{friend}}")]
+                public class Plane { }
+                public class Glider { }
+                [MultipleInheritance.Inherits<Glider>] internal class Hybrid : Plane { }
+                """, cancellationToken: TestContext.Current.CancellationToken)],
+            GeneratorTests.References.Value,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).Emit(library, cancellationToken: TestContext.Current.CancellationToken).Success);
+        string code = Write("Code.cs", Source + "class Test { bool M(Hybrid hybrid, Glider glider) => hybrid == glider; }");
+
+        RunRewrite("obj/", $"src={code}", $"ref=|{library}", $"assemblyName={name}", $"keyFile={(signed ? key : "")}");
+
+        string rewritten = File.ReadAllText(Path.Combine(_folder.FullName, "obj", "added.txt")).Trim();
+        Assert.Equal(sees, rewritten.Length > 0 && File.ReadAllText(rewritten).Contains("IsSameObject"));
+    }
+
     [Fact]
     public void Rewrite_SeesMembersThatOtherGeneratorsWrite()
     {
