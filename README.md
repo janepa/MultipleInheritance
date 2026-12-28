@@ -18,6 +18,20 @@
 
 ![Visual Studio](assets/vs-screenshot.png)
 
+## Quick start
+
+1. Add the package to a project that targets .NET 11.
+
+   ```
+   dotnet add package MultipleInheritance --prerelease
+   ```
+
+2. Make your class `partial`, and list the bases.
+
+3. If you use Rider, [restart it once](#jetbrains-rider) and accept the plugin that comes with the package.
+
+## Examples
+
 ```csharp
 var amphibian = new AmphibiousCar { Seats = 2, Draft = 0.9, HorsePower = 180 };
 amphibian.Start();        // from Engine
@@ -115,7 +129,7 @@ Console.Write(list.GetStringBuilder());    // the log: "0 ms: added first", and 
 
 The [samples](samples/MultipleInheritance.Examples) have more, each in a file of its own.
 
-## When to use it
+## Before you use it
 
 Most of the time you don't need multiple inheritance. Composition and interfaces are simpler, so they should be your first choice. This can help when they aren't enough:
 
@@ -124,7 +138,8 @@ Most of the time you don't need multiple inheritance. Composition and interfaces
 - The bases have fields. Interfaces can have default methods, but no state.
 - You're porting code from C++, Python or another language that has multiple inheritance.
 
-C# has no official way to do this, so the package patches the C# compiler in memory while it compiles your project (see [How it works](#how-it-works)). A new SDK can break that patch until the package is updated.
+> [!WARNING]
+> C# has no official way to do this, and the package patches the C# compiler in memory while it compiles your project (see [How it works](#how-it-works)). A new SDK can break that patch until the package is updated.
 
 ## Requirements
 

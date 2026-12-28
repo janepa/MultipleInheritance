@@ -48,10 +48,10 @@ You can also override members of every base class, and use classes and structs f
 
 - **.NET 11** with C# 15. Earlier versions aren't supported.
 - **Visual Studio 2026**, or **VS Code** with the C# extension or the C# Dev Kit. They only need the package.
-- **JetBrains Rider 2026.3.** Restart Rider once after you add the package, and accept the plugin that comes with it.
+- **JetBrains Rider 2026.3**. Restart Rider once after you add the package, and accept the plugin that comes with it.
 
 ## Before you use it
 
-This is a beta. Most of the time, composition and interfaces are simpler, so they should be your first choice. C# has no official way to do this, so the package patches the C# compiler in memory while it compiles your project. A new SDK can break that patch until the package is updated.
+This is a beta. Most of the time, composition and interfaces are simpler, so they should be your first choice. C# has no official way to do this, and the package patches the C# compiler in memory while it compiles your project. A new SDK can break that patch until the package is updated.
 
 The [full README](https://github.com/janepa/MultipleInheritance#readme) explains how it works and lists the [limitations](https://github.com/janepa/MultipleInheritance#limitations).
