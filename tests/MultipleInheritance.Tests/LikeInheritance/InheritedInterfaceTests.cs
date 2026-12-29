@@ -607,4 +607,67 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
             }
         }
         """);
+
+    [Fact]
+    public Task SortABaseThatComparesItself() => Runs("""
+        public class A : IComparable<A>
+        {
+            public int N;
+            public int CompareTo(A? other) => other is null ? 1 : N - other.N;
+        }
+
+        public class B : A { }
+
+        public partial class X : object, B { }
+
+        public partial class Z : object, X { }
+
+        static class P
+        {
+            static void Main()
+            {
+                var list = new List<X> { new() { N = 2 }, new() { N = 1 }, new() { N = 3 } };
+                list.Sort();
+                Console.WriteLine(list[0].N);
+                Console.WriteLine(list.Max()!.N + " " + list.Min()!.N);
+                Console.WriteLine(list.OrderByDescending(x => x).First().N);
+                Console.WriteLine(new SortedSet<X>(list) { new X { N = 2 } }.Count);
+                Console.WriteLine(Comparer<X>.Default.Compare(list[0], null) + " " + Comparer<X>.Default.Compare(null, list[0]));
+                IComparable<X> comparable = list[0];
+                Console.WriteLine(comparable.CompareTo(list[1]));
+                Console.WriteLine((object)list[0] is IComparable<X>);
+                var further = new List<Z> { new() { N = 5 }, new() { N = 4 } };
+                further.Sort();
+                Console.WriteLine(further[0].N);
+                Console.WriteLine(Larger(further[0], further[1]).N);
+
+                static T Larger<T>(T a, T b)
+                    where T : IComparable<T> => a.CompareTo(b) > 0 ? a : b;
+            }
+        }
+        """);
+
+    [Fact]
+    public Task SortABaseThatComparesItself_WithOwnComparison() => Runs("""
+        public class B : IComparable<B>
+        {
+            public int N;
+            public int CompareTo(B? other) => N - other!.N;
+        }
+
+        public partial class X : object, B, IComparable<X>
+        {
+            public int CompareTo(X? other) => other!.N - N;
+        }
+
+        static class P
+        {
+            static void Main()
+            {
+                var list = new List<X> { new() { N = 1 }, new() { N = 2 } };
+                list.Sort();
+                Console.WriteLine(list[0].N);
+            }
+        }
+        """);
 }

@@ -594,4 +594,79 @@ public sealed class GenericTests : LikeInheritanceTests
             }
         }
         """);
+
+    [Fact]
+    public Task OverrideOfAConstrainedMethod_EmbeddedAgain() => Runs("""
+        public class B<T>
+        {
+            public virtual string OfClass<Q>(Q q)
+                where Q : class => "B";
+            public virtual string New<Q>()
+                where Q : new() => "B" + new Q();
+            public virtual string Related<Q, R>(Q q, R r)
+                where Q : class
+                where R : List<Q> => "B" + r.Count;
+            public virtual Q? OfStruct<Q>(Q? q)
+                where Q : struct => q;
+        }
+
+        public partial class X : object, B<int>
+        {
+            public override string OfClass<Q>(Q q) => "X" + base.OfClass(q);
+            public override string New<Q>() => "X" + base.New<Q>();
+            public override string Related<U, V>(U q, V r) => "X" + base.Related(q, r);
+            public override U? OfStruct<U>(U? q) => null;
+        }
+
+        public partial class Z : object, X
+        {
+            public override string New<Q>() => "Z" + base.New<Q>();
+        }
+
+        static class P
+        {
+            static void Main()
+            {
+                var z = new Z();
+                X x = z;
+                B<int> b = x;
+                Console.WriteLine(z.OfClass("a") + x.OfClass("a") + b.OfClass("a"));
+                Console.WriteLine(z.New<int>() + x.New<int>() + b.New<int>());
+                Console.WriteLine(z.Related("a", new List<string>()) + b.Related("a", new List<string>()));
+                Console.WriteLine(z.OfStruct<int>(1) is null && b.OfStruct<int>(1) is null);
+            }
+        }
+        """);
+
+    [Fact]
+    public Task ExplicitInterfaceOfAConstrainedType() => Runs("""
+        public interface ICheck<in T>
+        {
+            string Check(T item);
+        }
+
+        public class B { }
+
+        public partial class X : object, B { }
+
+        public class Box<T>
+            where T : B
+        {
+            public string Name => typeof(T).Name;
+        }
+
+        public class Checker : ICheck<Box<X>>
+        {
+            string ICheck<Box<X>>.Check(Box<X> item) => "checked " + item.Name;
+        }
+
+        static class P
+        {
+            static void Main()
+            {
+                ICheck<Box<X>> check = new Checker();
+                Console.WriteLine(check.Check(new Box<X>()));
+            }
+        }
+        """);
 }

@@ -125,7 +125,8 @@ internal static partial class TypeEmitter
             int level = 0;
             for (INamedTypeSymbol? type = b.Type; type is not null && level <= rank.Level; type = type.BaseType, level++)
             {
-                if (type.GetMembers(member.Name).Any(m => m.Kind == member.Kind && !m.IsOverride && new Rank(level, DeclaredPriority(m)).CompareTo(rank) < 0)
+                if (type.GetMembers(member.Name).Any(m => m.Kind == member.Kind && (!m.IsOverride || m.OverridesNothing)
+                        && FirstDeclaration(m) is var first && first.Type.IsSameAs(type) && new Rank(level, first.Priority).CompareTo(rank) < 0)
                     || GeneratedForwarders(type).Any(c => c.Symbol.Kind == member.Kind && c.Symbol.Name == member.Name && new Rank(level, c.Priority).CompareTo(rank) < 0))
                 {
                     return true;

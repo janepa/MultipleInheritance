@@ -144,7 +144,7 @@ public sealed class TypeCheckTests : ProgramTests
         """);
 
     [Fact]
-    public Task UnrelatedStruct_IsAnError() => Reports("CS8121", """
+    public Task UnrelatedStruct_IsAWarning() => Reports("CS0184", """
         public partial struct S : Boat, Engine
         {
         }

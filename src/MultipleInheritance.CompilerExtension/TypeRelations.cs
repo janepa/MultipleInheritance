@@ -75,6 +75,18 @@ internal static class TypeRelations
         source.TypeKind == TypeKind.Class && target is { TypeKind: TypeKind.Class, SpecialType: not SpecialType.System_Object }
         && Bases(source).Any(b => b.TypeKind == TypeKind.Class && b.SelfAndBaseTypes.Any(t => t.IsSameAs(target)));
 
+    /// <summary>Whether the type, or a real base class of it, embeds anything.</summary>
+    public static bool HasBases(INamedTypeSymbol type) => Bases(type).Count > 0;
+
+    /// <summary>Whether both types are records with a common base record, which at least one of them embeds.</summary>
+    public static bool ShareRecord(INamedTypeSymbol a, INamedTypeSymbol b)
+    {
+        return a.IsRecord && b.IsRecord && (HasBases(a) || HasBases(b)) && Records(a).Any(x => Records(b).Any(y => x.IsSameAs(y)));
+
+        static IEnumerable<INamedTypeSymbol> Records(INamedTypeSymbol type) =>
+            Bases(type).Prepend(type).SelectMany(t => t.SelfAndBaseTypes).Where(t => t is { IsRecord: true, TypeKind: TypeKind.Class });
+    }
+
     /// <summary>
     /// The one embedded base (or ancestor of one) that is a <paramref name="definition"/>: <c>Crate&lt;int&gt;</c> for
     /// <c>Crate&lt;T&gt;</c>. Null if there is none or, as with interfaces in C#, more than one.

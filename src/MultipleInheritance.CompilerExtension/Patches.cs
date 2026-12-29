@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -16,6 +17,7 @@ namespace MultipleInheritance.CompilerExtension;
 /// <list type="bullet">
 /// <item><c>Binder.ExpressionOfTypeMatchesPatternType</c>: type patterns (CS8121) and what the decision DAG learns from them (CS8518, pruned arms).</item>
 /// <item><c>Binder.GetIsOperatorConstantResult</c>: <c>x is T</c> (CS0184) and its lowering to <c>false</c>.</item>
+/// <item><c>Binder.BindIsOperator</c>: <c>x is T</c> is a pattern for a union, which an expression tree can't have (CS8122).</item>
 /// <item><c>Binder.GetAsOperatorConstantResult</c>: lowering of <c>x as T</c> to <c>null</c>.</item>
 /// <item><c>Binder.ReportAsOperatorConversionDiagnostics</c>: <c>x as T</c> (CS0039).</item>
 /// <item><c>ConversionsBase.AnalyzeImplicitUnionConversions</c>: a base doesn't convert implicitly to a type that inherits it.</item>
@@ -119,6 +121,7 @@ internal static class Patches
             (Single(binder, "ReportAsOperatorConversionDiagnostics"), nameof(AsPrefix), "prefix", ["compilation", "operandType", "targetType"]),
             (Single(binder, "CheckValidPatternType"), nameof(EnterPatternCheck), "context", ["typeSyntax"]),
             (Single(binder, "BindIsOperator"), nameof(EnterBinder), "context", []),
+            (Single(binder, "BindIsOperator"), nameof(IsOperatorTranspiler), "transpiler", []),
             (Single(binder, "BindAsOperator"), nameof(EnterBinder), "context", []),
             (Single(rewriter, "VisitIsOperator"), nameof(EnterRewriter), "context", []),
             (Single(rewriter, "VisitAsOperator"), nameof(EnterRewriter), "context", []),
@@ -197,6 +200,14 @@ internal static class Patches
             return "a compiler member for conversions was not found";
         }
 
+        // Whether code is in an expression tree.
+        FieldInfo? conversionsBinder = FindField(Roslyn.GetType("Microsoft.CodeAnalysis.CSharp.Conversions"), "_binder");
+        FieldInfo? binderFlags = FindField(binder, "Flags");
+        if (conversionsBinder is null || binderFlags is null || !Enum.IsDefined(binderFlags.FieldType, "InExpressionTree"))
+        {
+            return "a compiler member for expression trees was not found";
+        }
+
         // Generic code: finding T, 'where T : Boat', and a List<AmphibiousCar> as an IEnumerable<Boat>.
         Type? inferrer = Roslyn.GetType("Microsoft.CodeAnalysis.CSharp.MethodTypeInferrer");
         Type? constraints = Roslyn.GetType("Microsoft.CodeAnalysis.CSharp.Symbols.ConstraintsHelper");
@@ -269,6 +280,9 @@ internal static class Patches
         _explicitReference = (Conversion)explicitReference;
         _unionConversion = unionConversion!;
         _noConversion = (Conversion)noConversion;
+        _conversionsBinder = conversionsBinder;
+        _binderFlags = binderFlags;
+        _inExpressionTree = Convert.ToUInt64(Enum.Parse(binderFlags.FieldType, "InExpressionTree"));
         _exactInference = exactInference;
         _inferrerCompilation = inferrerCompilation;
         _constraintCompilation = constraintCompilation;
@@ -303,6 +317,9 @@ internal static class Patches
                         break;
                     case "prefix":
                         harmony.Patch(original, prefix: method);
+                        break;
+                    case "transpiler":
+                        harmony.Patch(original, transpiler: method);
                         break;
                     case "bases":
                         harmony.Patch(original, prefix: method, postfix: new HarmonyMethod(typeof(Patches).GetMethod(nameof(BasesPostfix), BindingFlags.NonPublic | BindingFlags.Static)));
@@ -452,6 +469,65 @@ internal static class Patches
         }
     }
 
+    private const string IsUnionMatchingGetter = "get_IsUnionMatching";
+
+    /// <summary>
+    /// The compiler binds <c>amphibian is Boat</c> as a pattern, because the generator makes the type a union, and goes on with
+    /// the operator if the pattern isn't about one. This has <see cref="IsUnionPattern"/> decide that. A compiler without
+    /// unions has nothing to change.
+    /// </summary>
+    private static IEnumerable<CodeInstruction> IsOperatorTranspiler(IEnumerable<CodeInstruction> instructions)
+    {
+        MethodInfo decide = typeof(Patches).GetMethod(nameof(IsUnionPattern), BindingFlags.NonPublic | BindingFlags.Static)!;
+        foreach (CodeInstruction instruction in instructions)
+        {
+            if (instruction.operand is MethodInfo { Name: IsUnionMatchingGetter })
+            {
+                yield return new CodeInstruction(OpCodes.Ldarg_0) { labels = instruction.labels };
+                yield return new CodeInstruction(OpCodes.Call, decide);
+            }
+            else
+            {
+                yield return instruction;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Not in an expression tree, which can only have the operator, nor for a test that can't succeed: like any other class,
+    /// <c>amphibian is string</c> gets a warning (CS0184), not an error (CS8121). A union that the code declares keeps C#'s rules.
+    /// </summary>
+    private static bool IsUnionPattern(object pattern, object binder)
+    {
+        const BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        Type type = pattern.GetType();
+        if (type.GetProperty("IsUnionMatching", Members)?.GetValue(pattern) is not true)
+        {
+            return false;
+        }
+
+        try
+        {
+            return !((InExpressionTree(binder) || type.GetProperty("HasErrors", Members)?.GetValue(pattern) is true)
+                && type.GetProperty("InputType", Members)?.GetValue(pattern) is { } input
+                && _publicSymbol.GetValue(input) is INamedTypeSymbol tested
+                && TypeRelations.HasBases(tested)
+                && _binderCompilation.GetValue(binder) is CSharpCompilation compilation
+                && CompilerExtension.IsEnabled(compilation));
+        }
+        catch
+        {
+            return true; // never break the compiler: fall back to the standard rules
+        }
+    }
+
+    private static FieldInfo _conversionsBinder = null!;
+    private static FieldInfo _binderFlags = null!;
+    private static ulong _inExpressionTree;
+
+    private static bool InExpressionTree(object? binder) =>
+        binder is not null && (Convert.ToUInt64(_binderFlags.GetValue(binder)) & _inExpressionTree) != 0;
+
     private static bool AsPrefix(CSharpCompilation compilation, object operandType, object targetType, ref bool __result)
     {
         if (Related(operandType, targetType, compilation)
@@ -540,11 +616,12 @@ internal static class Patches
                 && Related(source, destination, CompiledBy(__instance)))
             {
                 // The cast that the generated code has. Without one written, it only tells C# that a cast would do (CS0266),
-                // or that 'foreach (AmphibiousCar car in boats)' can.
+                // or that 'foreach (AmphibiousCar car in boats)' can. An expression tree can only have a cast between classes.
                 Conversion union = UnionConversion(__instance, source, destination);
                 if (union.Exists)
                 {
-                    __result = forCast ? union : _explicitReference;
+                    bool inExpressionTree = _conversionsBinder.DeclaringType!.IsInstanceOfType(__instance) && InExpressionTree(_conversionsBinder.GetValue(__instance));
+                    __result = forCast && !inExpressionTree ? union : _explicitReference;
                 }
                 else if (forCast && !ImplicitConversion(__instance, source, destination).Exists)
                 {
@@ -564,7 +641,8 @@ internal static class Patches
 
     /// <summary>
     /// <c>amphibian == boat</c>: C# compares two objects when one of their types can be cast to the other. The rewriter has
-    /// them compared as whole objects, because the boat is another object than the one that embeds it.
+    /// them compared as whole objects, because the boat is another object than the one that embeds it. Two records with the
+    /// same base can be compared too, with the operator of that base. Records of different types are never equal.
     /// </summary>
     /// <param name="__0">The compiler's <c>Conversions</c>.</param>
     private static void ObjectEqualityPostfix(object? __0, object? leftType, object? rightType, ref bool __result)
@@ -576,9 +654,11 @@ internal static class Patches
 
         try
         {
-            __result = _publicSymbol.GetValue(leftType) is ITypeSymbol { IsReferenceType: true }
-                && _publicSymbol.GetValue(rightType) is ITypeSymbol { IsReferenceType: true }
-                && Related(leftType, rightType, CompiledBy(__0));
+            __result = _publicSymbol.GetValue(leftType) is ITypeSymbol { IsReferenceType: true } left
+                && _publicSymbol.GetValue(rightType) is ITypeSymbol { IsReferenceType: true } right
+                && (Related(leftType, rightType, CompiledBy(__0))
+                    || left is INamedTypeSymbol a && right is INamedTypeSymbol b && TypeRelations.ShareRecord(a, b)
+                        && (CompiledBy(__0) ?? _last) is { } compilation && CompilerExtension.IsEnabled(compilation));
         }
         catch
         {

@@ -77,6 +77,16 @@ public sealed class Rider : IAsyncLifetime
               </component>
             </application>
             """);
+        // During a trial, Rider asks for feedback, in a window that waits for an answer.
+        File.WriteAllText(Path.Combine(options, "other.xml"), """
+            <application>
+              <component name="PropertyService"><![CDATA[{
+              "keyToString": {
+                "evaluation.feedback.enabled": "false"
+              }
+            }]]></component>
+            </application>
+            """);
         CompletionCase.WriteFiles(Solution);
         string script = Path.Combine(_work, "completion.txt");
         File.WriteAllLines(script, CompletionCase.Script);

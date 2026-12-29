@@ -42,6 +42,26 @@ public static class InheritanceExpressions
         return source as IQueryable<T> ?? new Query<T>(source);
     }
 
+    /// <summary>
+    /// Replacement for <see cref="Expression.Convert(Expression, Type)"/>. For <c>(AmphibiousCar)boat</c>, where .NET knows no
+    /// conversion, the cast goes through <c>object</c>.
+    /// </summary>
+    public static UnaryExpression Convert(Expression expression, Type type)
+    {
+        try
+        {
+            return Expression.Convert(expression, type);
+        }
+        catch (InvalidOperationException) when (!expression.Type.IsValueType && !type.IsValueType)
+        {
+            return Expression.Convert(Expression.Convert(expression, typeof(object)), type);
+        }
+    }
+
+    /// <summary>Replacement for <see cref="Expression.ConvertChecked(Expression, Type)"/>.</summary>
+    public static UnaryExpression ConvertChecked(Expression expression, Type type) =>
+        expression is { Type.IsValueType: false } && type is { IsValueType: false } ? Convert(expression, type) : Expression.ConvertChecked(expression, type);
+
     private static T WithBases<T>(T expression)
         where T : Expression => (T)new TypeTests().Visit(expression);
 

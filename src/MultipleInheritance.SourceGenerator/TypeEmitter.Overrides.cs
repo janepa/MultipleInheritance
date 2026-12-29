@@ -615,10 +615,13 @@ internal static partial class TypeEmitter
             foreach (BaseInfo b in bases.Where(b => !b.IsValueType))
             {
                 HashSet<string> overridden = [with(StringComparer.Ordinal), .. b.Overrides.Select(o => KeyOf(o.Inherited))];
-                b.HiddenMembers.AddRange(b.Members.Where(c =>
-                    (c.Kind == CandidateKind.Indexer ? ownIndexer : !_target.GetMembers(c.Name).IsEmpty)
-                    && !c.Symbol.IsAbstract
-                    && !overridden.Contains(KeyOf(c.Symbol))));
+                b.HiddenMembers.AddRange(b.Members
+                    .Where(c => (c.Kind == CandidateKind.Indexer ? ownIndexer : !_target.GetMembers(c.Name).IsEmpty)
+                        && !c.Symbol.IsAbstract
+                        && !overridden.Contains(KeyOf(c.Symbol)))
+                    // A public member can hide one of the base's base that isn't.
+                    .GroupBy(c => $"{c.Kind}:{c.Key}")
+                    .Select(same => same.OrderBy(c => RankOf(c.Symbol, b)).First()));
             }
 
             static string KeyOf(ISymbol member) => member switch

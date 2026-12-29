@@ -509,7 +509,7 @@ public static class IlWeaver
         /// <summary>The runtime's version of a .NET method that tests or copies objects itself; null for any other method.</summary>
         public MethodReference? Replacement(MethodReference called)
         {
-            if (called.Name is "Compile" or "AsQueryable")
+            if (called.Name is "Compile" or "AsQueryable" or "Convert" or "ConvertChecked")
             {
                 return ExpressionReplacement(called);
             }
@@ -539,7 +539,7 @@ public static class IlWeaver
             return new GenericInstanceMethod(helper) { GenericArguments = { argument } };
         }
 
-        /// <summary><c>expression.Compile()</c> and <c>list.AsQueryable()</c>.</summary>
+        /// <summary><c>expression.Compile()</c>, <c>list.AsQueryable()</c>, and what makes a cast of an expression tree.</summary>
         private MethodReference? ExpressionReplacement(MethodReference called)
         {
             TypeReference declaring = called.DeclaringType.GetElementType();
@@ -570,6 +570,13 @@ public static class IlWeaver
                     helper.ReturnType = new GenericInstanceType(returned.ElementType) { GenericArguments = { t } };
                     helper.Parameters.Add(new ParameterDefinition(new GenericInstanceType(source.ElementType) { GenericArguments = { t } }));
                 });
+            }
+
+            if (called is { Name: "Convert" or "ConvertChecked", HasThis: false, Parameters.Count: 2 } && declaring.FullName == "System.Linq.Expressions.Expression")
+            {
+                var helper = new MethodReference(called.Name, called.ReturnType, _expressionsType) { HasThis = false };
+                AddParameters(helper);
+                return helper;
             }
 
             return null;

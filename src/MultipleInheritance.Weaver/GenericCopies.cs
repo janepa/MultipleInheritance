@@ -163,6 +163,12 @@ internal sealed partial class GenericCopies(ModuleDefinition module)
             RedirectAttributes(parameter);
         }
 
+        // 'int IComparable<Harbor<AmphibiousCar>>.CompareTo(…)'
+        for (int i = 0; i < method.Overrides.Count; i++)
+        {
+            method.Overrides[i] = Map(method.Overrides[i], NoParameters);
+        }
+
         if (!method.HasBody)
         {
             return;

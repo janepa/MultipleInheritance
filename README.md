@@ -535,6 +535,7 @@ Most of these come down to one fact: an embedded base is a separate object insid
 7. **A few things aren't inherited** from embedded bases:
 
     - Nested types: write `Boat.Cabin`, not `AmphibiousCar.Cabin`.
+    - `Equals` and `GetHashCode`. If `Boat` compares by name, a `HashSet<AmphibiousCar>` still keeps two amphibious cars with the same name, unless you write these two methods in your type as well.
     - [Some interfaces](#interfaces-of-a-base): those that two embedded bases have, those for text such as `IFormattable`, and those that only fit the base itself, such as `IParsable<DateTime>`.
     - Implicit conversions to `string`. Convert the base: `(Label)sign`.
     - `a && b` and `a || b` between two objects of your type, if a base has operators for that. Convert one of them: `(Filter)a && b`.
@@ -564,6 +565,9 @@ Most of these come down to one fact: an embedded base is a separate object insid
     - If you override only the `get` of a property, your type has no `set` for it. C# doesn't look for one in an embedded base. Warning MI0021 shows what to add.
     - If your type uses a shared object for the base, such as `CultureInfo.InvariantCulture`, a class that derives from your type can only override what your type overrides. For anything else, C# reports CS0506.
     - Where something is overridden, the base is a hidden subclass, so its `GetType()` isn't `Boat`. If the base is a record, it therefore isn't equal to an ordinary one.
+    - If you override something, the base can be created later than usual: on first use, or at the end of your constructor.
+    - If your type implements an interface again that the base already implements, such as `IDisposable`, a variable of type `Boat` still uses the version of `Boat`. If the member is virtual, override it instead.
+    - A class that derives from your type can only give an override a more specific return type (`override RescueCar Clone()`) if your type overrides that member too. Otherwise C# reports CS0508.
 
 ## Diagnostics
 

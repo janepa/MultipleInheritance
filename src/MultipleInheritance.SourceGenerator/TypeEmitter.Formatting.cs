@@ -412,7 +412,49 @@ internal static partial class TypeEmitter
         /// (<c>default</c>) whatever T is; without that it would be <c>Nullable&lt;T&gt;</c>.
         /// </summary>
         private string OverrideConstraints(IEnumerable<ITypeParameterSymbol> typeParameters) =>
-            string.Concat(typeParameters.Where(t => !t.IsValueType).Select(t => $" where {TypeParameterName(t)} : {(t.IsReferenceType ? "class" : "default")}"));
+            string.Concat(typeParameters.Select(t => (Own: t, Constrained: Constrained(t))).Where(t => !t.Constrained.IsValueType)
+                .Select(t => $" where {TypeParameterName(t.Own)} : {(t.Constrained.IsReferenceType ? "class" : "default")}"));
+
+        /// <summary>
+        /// The type parameter that has the constraints: an override of a member of an embedded base takes them from there, but
+        /// C# doesn't know yet what it overrides.
+        /// </summary>
+        private ITypeParameterSymbol Constrained(ITypeParameterSymbol typeParameter) =>
+            typeParameter.DeclaringMethod is { IsOverride: true } method ? ConstrainedMethod(method).TypeParameters[typeParameter.Ordinal] : typeParameter;
+
+        private IMethodSymbol ConstrainedMethod(IMethodSymbol method)
+        {
+            while (method.OverriddenMethod is { } overridden)
+            {
+                method = overridden;
+            }
+
+            return !method.OverridesNothing ? method
+                : method.ContainingType.SelfAndBaseTypes.ExceptObject.SelectMany(EmbeddedBases)
+                    .Select(b => FindOverridden(b, method)).OfType<IMethodSymbol>().FirstOrDefault() is { } inherited ? ConstrainedMethod(inherited)
+                : method;
+        }
+
+        /// <summary>A constraint in terms of the type parameters that are written: an override can give them other names.</summary>
+        private string ConstraintText(ITypeSymbol constraint, ITypeParameterSymbol constrained, ITypeParameterSymbol own)
+        {
+            if (ReferenceEquals(constrained, own))
+            {
+                return TypeText(constraint);
+            }
+
+            Dictionary<string, string>? renamed = _renamed;
+            Dictionary<string, string> names = [with(StringComparer.Ordinal)];
+            foreach ((ITypeParameterSymbol from, ITypeParameterSymbol to) in constrained.DeclaringMethod!.TypeParameters.Zip(own.DeclaringMethod!.TypeParameters, (a, b) => (a, b)))
+            {
+                names[from.Name] = renamed is not null && renamed.TryGetValue(to.Name, out string? name) ? name : to.Name;
+            }
+
+            _renamed = names;
+            string text = TypeText(constraint);
+            _renamed = renamed;
+            return text;
+        }
 
         /// <summary>C# doesn't allow <c>class, Boat</c>, which is what <c>class, T</c> becomes for <c>Tug&lt;Boat&gt;</c>.</summary>
         private static bool HasTwoClassConstraints(ITypeParameterSymbol typeParameter) =>
@@ -421,8 +463,9 @@ internal static partial class TypeEmitter
         private string Constraints(IEnumerable<ITypeParameterSymbol> typeParameters)
         {
             var builder = new StringBuilder();
-            foreach (ITypeParameterSymbol typeParameter in typeParameters)
+            foreach (ITypeParameterSymbol own in typeParameters)
             {
+                ITypeParameterSymbol typeParameter = Constrained(own);
                 var constraints = new List<string>();
                 if (HasTwoClassConstraints(typeParameter))
                 {
@@ -445,7 +488,7 @@ internal static partial class TypeEmitter
                     constraints.Add("notnull");
                 }
 
-                constraints.AddRange(typeParameter.ConstraintTypes.Select(TypeText).Distinct());
+                constraints.AddRange(typeParameter.ConstraintTypes.Select(t => ConstraintText(t, typeParameter, own)).Distinct());
                 if (typeParameter.HasConstructorConstraint && !typeParameter.HasValueTypeConstraint)
                 {
                     constraints.Add("new()");
@@ -458,7 +501,7 @@ internal static partial class TypeEmitter
 
                 if (constraints.Count > 0)
                 {
-                    builder.Append(" where ").Append(TypeParameterName(typeParameter)).Append(" : ").Append(string.Join(", ", constraints));
+                    builder.Append(" where ").Append(TypeParameterName(own)).Append(" : ").Append(string.Join(", ", constraints));
                 }
             }
 

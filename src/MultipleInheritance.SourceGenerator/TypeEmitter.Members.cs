@@ -395,11 +395,15 @@ internal static partial class TypeEmitter
                 && !IsHiddenInBase(candidate);
         }
 
-        /// <summary>Whether a class between the base and the member has another kind of member with the name: a subclass can't override it then.</summary>
+        /// <summary>
+        /// Whether a class between the base and the member hides it, with another kind of member or with a <c>new</c> one that
+        /// callers don't reach (<c>protected new virtual void Moor()</c>): a subclass can't override it then.
+        /// </summary>
         private static bool IsHiddenInBase(Candidate candidate)
         {
             INamedTypeSymbol declaring = candidate.Forwarder ?? candidate.Symbol.ContainingType;
-            return candidate.Base.Type.SelfAndBaseTypes.TakeWhile(t => !t.IsSameAs(declaring)).Any(type => type.GetMembers(candidate.Symbol.Name).Any(m => m.Kind != candidate.Symbol.Kind && m.DeclaredAccessibility != Accessibility.Private));
+            return candidate.Base.Type.SelfAndBaseTypes.TakeWhile(t => !t.IsSameAs(declaring)).Any(type => type.GetMembers(candidate.Symbol.Name).Any(m => m.DeclaredAccessibility != Accessibility.Private
+                && (m.Kind != candidate.Symbol.Kind || (!m.IsOverride && HasSameSignature(m, candidate.Symbol)))));
         }
 
         /// <summary>

@@ -408,4 +408,56 @@ public sealed class TypeTests : LikeInheritanceTests
             }
         }
         """);
+
+    [Fact]
+    public Task ParenthesizedAndPattern() => Runs("""
+        public class B { }
+
+        public partial class X : object, B { }
+
+        public class Y : X { }
+
+        public partial class Z : object, X { }
+
+        static class P
+        {
+            static void Main()
+            {
+                foreach (object o in new object[] { new Z(), new X(), new Y(), new B() })
+                {
+                    switch (o)
+                    {
+                        case (X and Z) and { }:
+                            Console.WriteLine("X and Z");
+                            break;
+                        case B and (X and not Y):
+                            Console.WriteLine("X");
+                            break;
+                        default:
+                            Console.WriteLine("other");
+                            break;
+                    }
+
+                    Console.WriteLine(o is ((X and Z) and { }) and not null);
+                    Console.WriteLine(o switch { (X and Y) and { } => 1, not ((X and Z) and { }) => 2, _ => 3 });
+                }
+            }
+        }
+        """);
+
+    [Fact]
+    public Task ImpossibleTypeTest() => Reports("CS0184", """
+        public class B { }
+
+        public partial class X : object, B { }
+
+        static class P
+        {
+            static void Main()
+            {
+                var x = new X();
+                Console.WriteLine(x is string);
+            }
+        }
+        """);
 }

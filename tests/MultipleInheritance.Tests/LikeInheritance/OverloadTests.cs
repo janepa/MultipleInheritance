@@ -392,4 +392,34 @@ public sealed class OverloadTests : LikeInheritanceTests
             }
         }
         """);
+
+    [Fact]
+    public Task OverrideInAnEmbeddedClass_BeforeAMethodOfItsBase() => Runs("""
+        public class A
+        {
+            public int M() => 1;
+        }
+
+        public class B : A
+        {
+            public virtual string M(params string[] a) => "B";
+        }
+
+        public partial class X : object, B
+        {
+            public override string M(params string[] a) => "X";
+        }
+
+        public partial class Z : object, X { }
+
+        static class P
+        {
+            static void Main()
+            {
+                Console.WriteLine(new X().M());
+                Console.WriteLine(new Z().M());
+                Console.WriteLine(new Z().M("a"));
+            }
+        }
+        """);
 }

@@ -219,7 +219,7 @@ Where the generator needs a base's own `Load(int)` but `base.Load(1)` would be a
 
 Calls to `Enumerable.OfType`, `Enumerable.Cast` and `MemberwiseClone` go to versions in `InheritanceRuntime` that know about embedded bases. The weaver also adds the call that copies the bases to a record's copy constructor.
 
-Expression trees are data, which .NET compiles when the program runs. The weaver leaves them alone, because Entity Framework translates them to SQL. Instead, `Compile()` and `AsQueryable()` go to `InheritanceExpressions`, which changes the type tests in a copy of the tree just before it runs. A tree that another library compiles isn't covered.
+Expression trees are data, which .NET compiles when the program runs. The weaver leaves them alone, because Entity Framework translates them to SQL. Instead, `Compile()` and `AsQueryable()` go to `InheritanceExpressions`, which changes the type tests in a copy of the tree just before it runs. So does `Expression.Convert`, which builds the casts of a tree: .NET knows no conversion for `(AmphibiousCar)boat`, so the cast goes through `object`. A tree that another library compiles isn't covered.
 
 For generic code, it does three things (`GenericCopies` and `Conversions`):
 
@@ -238,7 +238,9 @@ Most of the patched checks decide that "a `T` can never be a `U`". They now answ
 - a test after a struct base in an `and` pattern: `amphibian is Engine and Boat`;
 - a class or struct after the first one in a base list.
 
-Another one lets `==` compare two objects of such types (`amphibian == boat`).
+Another one lets `==` compare two objects of such types (`amphibian == boat`), and two records with the same base.
+
+As the types are unions, the compiler reads `amphibian is Boat` as a pattern. One patch has it use the ordinary operator in expression trees, which can't contain patterns, and for tests that can't succeed, so that `amphibian is string` is warning CS0184, as for any class.
 
 Two more are for conversions: a cast that succeeds only at run time (`(RescueCar)boat`), and the first argument of an extension method (`amphibian.Moor()` for `Moor(this Boat boat)`). Another one takes a conversion away: the union would convert a `Boat` to an `AmphibiousCar` implicitly, so the compiler would pick the wrong overload, or the wrong type for `flag ? amphibian : boat`.
 

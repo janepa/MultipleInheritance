@@ -107,8 +107,69 @@ internal static partial class TypeEmitter
                 }
             }
 
+            AddComparison(owners, types, listed);
             ReportInterfaces(types, owners, ambiguous, problems);
             ReportUndisposedBases(owners, ofRealBase);
+        }
+
+        // The base that compares objects of the target, as what: 'IComparable<Boat>'.
+        private (INamedTypeSymbol Type, BaseInfo Base)? _comparison;
+
+        /// <summary>
+        /// To sort a list of amphibious cars, .NET asks for an <c>IComparable&lt;AmphibiousCar&gt;</c>. With a real base class, its
+        /// <c>IComparable&lt;Boat&gt;</c> is one. For an embedded base, .NET doesn't know that, so the target gets this interface too.
+        /// </summary>
+        private void AddComparison(Dictionary<string, List<BaseInfo>> owners, List<(string Key, INamedTypeSymbol Type)> types, List<INamedTypeSymbol> listed)
+        {
+            List<INamedTypeSymbol> comparables = (_target.BaseType is { } realBase ? InterfacesOf(realBase) : []).Concat(listed).Concat(_addedInterfaces)
+                .Where(IsComparable).ToList();
+            if (comparables.Any(c => IsTarget(c.TypeArguments[0])))
+            {
+                return;
+            }
+
+            // The nearest of a base: 'IComparable<Boat>' before the 'IComparable<Vessel>' of its base class.
+            var found = types
+                .Where(t => IsComparable(t.Type) && owners[t.Key].Count == 1 && comparables.Any(c => InterfaceKey(c) == t.Key))
+                .Select(t => (t.Type, Base: owners[t.Key][0], Level: LevelOf(t.Type.TypeArguments[0], owners[t.Key][0].Type)))
+                .Where(t => t.Level >= 0)
+                .OrderBy(t => t.Level)
+                .ToList();
+            if (found.Select(t => t.Base).Distinct().Count() != 1)
+            {
+                return;
+            }
+
+            INamedTypeSymbol added = found[0].Type.OriginalDefinition.Construct(_target);
+            if (!comparables.Any(c => MayBeSame(c, added))) // CS0695
+            {
+                _comparison = (found[0].Type, found[0].Base);
+                _addedInterfaces.Add(added);
+            }
+
+            static bool IsComparable(INamedTypeSymbol type) =>
+                type is { Name: "IComparable", Arity: 1, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
+
+            // Then .NET can use it for the target as it is.
+            bool IsTarget(ITypeSymbol type) =>
+                type.TypeKind == TypeKind.Interface || type.SpecialType == SpecialType.System_Object || _target.SelfAndBaseTypes.Any(t => t.IsSameAs(type));
+
+            // How far the type is from the base, through its base classes and their own embedded bases; -1 if it isn't one of them.
+            int LevelOf(ITypeSymbol type, INamedTypeSymbol baseType)
+            {
+                int level = 0;
+                foreach (INamedTypeSymbol current in baseType.SelfAndBaseTypes.ExceptObject)
+                {
+                    if (current.IsSameAs(type) || EmbeddedBases(current).Any(b => LevelOf(type, b) >= 0))
+                    {
+                        return level;
+                    }
+
+                    level++;
+                }
+
+                return -1;
+            }
         }
 
         /// <summary>Why the target can't have the interface; null if it can. Without a reason, there is nothing to tell the user.</summary>
@@ -438,6 +499,17 @@ with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFo
         /// </summary>
         private void EmitInterfaceMembers(CodeWriter w, List<Candidate> forwarded)
         {
+            if (_comparison is { } comparison)
+            {
+                string compared = comparison.Type.TypeArguments[0].WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(KeyFormat);
+                string call = $"(({comparison.Type.ToDisplayString(KeyFormat)})this).CompareTo";
+                w.Line($"int global::System.IComparable<{TargetSelfName}>.CompareTo({TargetSelfName}{(_targetIsStruct ? "" : "?")} other)");
+                w.Line(_targetIsStruct ? $"    => {call}(({compared})other.{comparison.Base.FieldName});"
+                    : comparison.Type.TypeArguments[0].IsValueType ? $"    => other is null ? 1 : {call}(({compared})other.{comparison.Base.FieldName});"
+                    : $"    => {call}((({compared}?)other?.{comparison.Base.FieldName})!);");
+                w.Line();
+            }
+
             foreach ((INamedTypeSymbol type, BaseInfo b) in _implementedInterfaces)
             {
                 if (!_compilation.IsSymbolAccessibleWithin(type, _target))

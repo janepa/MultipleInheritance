@@ -946,6 +946,7 @@ public static class SourceRewriter
         private bool RewriteAndChain(BinaryPatternSyntax chain)
         {
             var operands = new List<PatternSyntax>();
+            var parentheses = new List<SyntaxToken>();
             Collect(chain);
 
             var groups = new List<List<PatternSyntax>>();
@@ -978,6 +979,8 @@ public static class SourceRewriter
                 nullOr = "null or ";
             }
 
+            // '(A and B) and { }' means the same without them, and the test for B gets the '{ }'.
+            _edits.AddRange(parentheses.Select(p => new Edit(p.SpanStart, " ", IsOpen: true, 0, p.Span.Length)));
             string? narrowType = NarrowType(input);
             for (int i = 0; i < groups.Count; i++)
             {
@@ -1014,7 +1017,9 @@ public static class SourceRewriter
                         Collect(binary.Left);
                         Collect(binary.Right);
                         break;
-                    case ParenthesizedPatternSyntax { Pattern: BinaryPatternSyntax inner } when inner.IsKind(SyntaxKind.AndPattern):
+                    case ParenthesizedPatternSyntax { Pattern: BinaryPatternSyntax inner } p when inner.IsKind(SyntaxKind.AndPattern):
+                        parentheses.Add(p.OpenParenToken);
+                        parentheses.Add(p.CloseParenToken);
                         Collect(inner);
                         break;
                     default:

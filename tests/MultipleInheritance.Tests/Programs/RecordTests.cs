@@ -340,4 +340,26 @@ public sealed class RecordTests : ProgramTests
             }
         }
         """);
+
+    [Fact]
+    public Task Equality_OfTwoRecordsWithTheSameBase() => Reports("CS0252", """
+        public record Letter;
+
+        public partial record Notice : object, Letter;
+
+        public partial record Bill : object, Letter;
+
+        static class P
+        {
+            static void Main()
+            {
+                var notice = new Notice();
+                var bill = new Bill();
+                Chk.Ok(!(notice == bill));
+                Chk.Ok(notice != bill);
+                Letter letter = notice;
+                Chk.Ok(notice == letter);
+            }
+        }
+        """);
 }

@@ -394,4 +394,66 @@ public sealed class VirtualMemberTests : LikeInheritanceTests
             }
         }
         """);
+
+    [Fact]
+    public Task ProtectedMemberHidesAVirtualOne() => Runs("""
+        public class A
+        {
+            public virtual string M() => "A";
+            public string CallA() => M();
+        }
+
+        public class B : A
+        {
+            protected new virtual int M() => 2;
+            public string CallB() => "" + M();
+            public virtual void N() { }
+        }
+
+        public partial class X : object, B
+        {
+            public override void N() { }
+        }
+
+        static class P
+        {
+            static void Main()
+            {
+                var x = new X();
+                Console.WriteLine(x.CallA() + x.CallB());
+                Console.WriteLine(((A)x).M());
+            }
+        }
+        """);
+
+    [Fact]
+    public Task MembersOfThreeClassesWithOneSignature() => Runs("""
+        public class A
+        {
+            internal virtual void M() => Console.WriteLine("A");
+        }
+
+        public class B : A
+        {
+            internal virtual object M(ref string s) => s;
+            public new int M() => 2;
+        }
+
+        public partial class X : object, B
+        {
+            internal override object M(ref string s) => "X" + base.M(ref s);
+        }
+
+        static class P
+        {
+            static void Main()
+            {
+                var x = new X();
+                string s = "s";
+                Console.WriteLine(x.M());
+                Console.WriteLine(x.M(ref s));
+                ((A)x).M();
+            }
+        }
+        """);
 }

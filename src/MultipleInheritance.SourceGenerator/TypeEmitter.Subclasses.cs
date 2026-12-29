@@ -314,7 +314,7 @@ internal static partial class TypeEmitter
 
                 w.Close();
                 w.Line();
-                foreach (OverrideInfo o in b.Overrides.Where(o => o.Inherited is IMethodSymbol { IsAbstract: false } method && method.TypeParameters.Any(HasTwoClassConstraints)))
+                foreach (OverrideInfo o in b.Overrides.Where(o => o.Inherited is IMethodSymbol { IsAbstract: false } method && method.TypeParameters.Any(t => HasTwoClassConstraints(Constrained(t)))))
                 {
                     using (Renaming(o.Inherited))
                     {
