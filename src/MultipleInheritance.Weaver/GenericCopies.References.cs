@@ -60,24 +60,41 @@ internal sealed partial class GenericCopies
             return false;
         }
 
-        bool onlyEmbeds = parameter.Constraints.Select(c => c.ConstraintType is GenericParameter other ? argumentOf(other) : c.ConstraintType).Any(required => required switch
+        return parameter.Constraints.Select(c => c.ConstraintType is GenericParameter other ? argumentOf(other) : c.ConstraintType).Any(required => required switch
         {
             null => false,
             GenericParameter other => _loose.ContainsKey(other),
             _ => IsClass(required) && !definition.DerivesFrom(required.GetElementType().FullName),
         });
-        _lastEmbedding = onlyEmbeds ? argument : _lastEmbedding;
-        return onlyEmbeds;
     }
 
     private bool NeedsCopy(TypeDefinition type, IList<TypeReference> arguments) =>
-        type.GenericParameters.Any(p => p.Position < arguments.Count
-            && OnlyEmbeds(p, arguments[p.Position], other => other.Position < arguments.Count ? arguments[other.Position] : null));
+        NeedsCopy(type.GenericParameters, p => p.Position < arguments.Count ? arguments[p.Position] : null);
 
     private bool NeedsCopy(MethodDefinition method, IList<TypeReference> arguments, TypeReference declaring) =>
-        method.GenericParameters.Any(p => OnlyEmbeds(p, arguments[p.Position], other => other.Type == GenericParameterType.Method
-            ? arguments[other.Position]
-            : (declaring as GenericInstanceType)?.GenericArguments[other.Position]));
+        NeedsCopy(method.GenericParameters, p => p.Type == GenericParameterType.Method
+            ? arguments[p.Position]
+            : (declaring as GenericInstanceType)?.GenericArguments[p.Position]);
+
+    /// <summary>Also remembers the arguments, to name them in problems.</summary>
+    private bool NeedsCopy(IEnumerable<GenericParameter> parameters, Func<GenericParameter, TypeReference?> argumentOf)
+    {
+        List<GenericParameter> embedding = [.. parameters.Where(p => argumentOf(p) is { } argument && OnlyEmbeds(p, argument, argumentOf))];
+        foreach (GenericParameter parameter in embedding)
+        {
+            TypeReference? used = argumentOf(parameter) is not GenericParameter own ? argumentOf(parameter)
+                : IsLoose(own) ? UsedWith(own)
+                : ClassOf(own);
+            if (used is not null && !_forOthers)
+            {
+                _usedWith.TryAdd(parameter, used);
+            }
+
+            _lastEmbedding = (parameter, used);
+        }
+
+        return embedding.Count > 0;
+    }
 
     public bool IsLoose(GenericParameter parameter) => _loose.ContainsKey(parameter);
 
@@ -386,8 +403,9 @@ internal sealed partial class GenericCopies
 
     private void FailForLibrary(IGenericParameterProvider member, string name)
     {
-        string required = Display(member.GenericParameters.Select(ClassOf).First(c => c is not null)!);
-        string type = _copy is null && _lastEmbedding is not null ? $"'{Display(_lastEmbedding)}', which only embeds it" : "ones that only embed it";
+        (GenericParameter? parameter, TypeReference? used) = _lastEmbedding;
+        string required = Display(member.GenericParameters.OrderBy(p => p != parameter).Select(ClassOf).First(c => c is not null)!);
+        string type = _copy is null && used is not null ? $"'{Display(used)}', which only embeds it" : "ones that only embed it";
         Fail($"'{name}' of the library '{member.Module.Assembly.Name.Name}' only works with classes that derive from '{required}', not with {type}. Use it with '{required}' instead");
     }
 

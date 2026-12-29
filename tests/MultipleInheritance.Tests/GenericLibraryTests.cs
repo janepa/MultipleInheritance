@@ -66,6 +66,7 @@ public sealed class GenericLibraryTests : IDisposable
             public static string Describe<T>(T boat) where T : Boat => Format(boat);
             private static string Format<T>(T item) where T : IFormattable => item.ToString(null, null);
             public static double Indirect<T>(T boat) where T : Boat => Sum(new[] { boat });
+            public static double Tow<TCar, T>(TCar car, T boat) where TCar : Car where T : Boat => Sum(new[] { boat });
             public static Harbor<LibraryCar> Make() { var harbor = new Harbor<LibraryCar>(); harbor.Dock(new LibraryCar()); return harbor; }
         }
         """;
@@ -285,6 +286,82 @@ public sealed class GenericLibraryTests : IDisposable
         Assert.Equal(("MIW009", start + line), (problem.Code, problem.Line));
     }
 
+    [StringSyntax(Language.CSharp)]
+    private const string Fleets = """
+        using MultipleInheritance;
+
+        public partial class Tug : Car, Boat { }
+
+        public partial class Ferry : Car, Boat { }
+
+        public partial class Racer : object, Car { }
+
+        public interface IYard { object Launch<T>(T boat) where T : Boat; }
+
+        public class Yard : IYard
+        {
+            public object Launch<TBoat>(TBoat boat) where TBoat : Boat => Program.Fleet(boat);
+        }
+
+        public class Pier<T> where T : Boat
+        {
+            public class Berth
+            {
+                public object Fleet(T boat) => Program.Fleet(boat);
+            }
+        }
+
+        public class Quay<TBoat> where TBoat : Boat
+        {
+            public object Fleet<T>(T boat) where T : class, TBoat { T[] all = [boat]; Boat[] boats = all; return boats; }
+        }
+
+        public static class Program
+        {
+            public static object Fleet<T>(T boat) where T : Boat { T[] all = [boat]; Boat[] boats = all; return boats; }
+            private static object Repair<T>(T boat) where T : Boat => Fleet(boat);
+            private static object Later<T>(T boat) where T : Boat => new System.Func<object>(() => Fleet(boat))();
+            private static object Tow<TCar, T>(TCar car, T boat) where TCar : Car where T : Boat { T[] all = [boat]; Boat[] boats = all; return boats; }
+            private static void Wash<T>(T boat) where T : Boat { }
+
+            public static string Main()
+            {
+                %
+                return "";
+            }
+        }
+        """;
+
+    /// <summary>The error names the type that gets to the line, not another one that also needs a copy of something.</summary>
+    // lang=c#-test
+    [Theory]
+    [InlineData("Repair(new Tug()); Wash(new Ferry());")]
+    [InlineData("Wash(new Ferry()); Repair(new Tug());")]
+    [InlineData("Later(new Tug()); Wash(new Ferry());")]
+    [InlineData("Tow(new Racer(), new Tug());")]
+    [InlineData("IYard yard = new Yard(); yard.Launch(new Tug()); Wash(new Ferry());")]
+    [InlineData("new Pier<Tug>.Berth().Fleet(new Tug()); Wash(new Ferry());")]
+    [InlineData("new Quay<Tug>().Fleet(new Tug()); Wash(new Ferry());")]
+    public void WhatTheWeaverCantMakeWork_NamesTheTypeThatIsUsed(string code)
+    {
+        WeavingProblem problem = Assert.Single(Assert.Throws<WeavingException>(() => Run(Fleets.Replace("%", code))).Problems);
+
+        Assert.Equal(
+            "'T[]' is used as 'Boat[]'. That only works if 'T' derives from 'Boat', but the program uses it with 'Tug', which only embeds it. Use this code with 'Boat' instead, or change this line",
+            problem.Message);
+    }
+
+    /// <summary>The same for a library's code, where both type parameters may be the problem.</summary>
+    [Fact]
+    public void WhatALibraryCantDo_NamesTheTypeParameterThatIsUsed()
+    {
+        WeavingProblem problem = Assert.Single(Assert.Throws<WeavingException>(() => Run(Fleets.Replace("%", "Tools.Tow(new Car(), new Tug());"))).Problems);
+
+        Assert.Equal(
+            "'Tools.Tow<TCar, T>' of the library 'Library' only works with classes that derive from 'Boat', not with 'Tug', which only embeds it. Use it with 'Boat' instead",
+            problem.Message);
+    }
+
     /// <summary>The same code is fine as long as only real boats use it.</summary>
     [Fact]
     public void WhatTheWeaverCantMakeWork_IsNoErrorForDerivedClasses() =>
@@ -304,7 +381,6 @@ public sealed class GenericLibraryTests : IDisposable
             "'typeof(Pier<>)' isn't the definition of 'Pier<AmphibiousCar>': .NET doesn't allow that type, so at run time it's made from a hidden copy of 'Pier'", w.Message));
     }
 
-    /// <summary>A debugger needs the names of the variables, and a stack trace the lines and the names of async methods.</summary>
     /// <summary>Code that registers every type of an assembly usually leaves out those of the compiler.</summary>
     [Fact]
     public void TheCopyOfAType_IsMarkedAsGenerated() => Assert.Equal("Dock`1", Run("""
@@ -328,6 +404,7 @@ public sealed class GenericLibraryTests : IDisposable
         }
         """));
 
+    /// <summary>A debugger needs the names of the variables, and a stack trace the lines and the names of async methods.</summary>
     [Fact]
     public void AHiddenCopyCanBeDebugged()
     {

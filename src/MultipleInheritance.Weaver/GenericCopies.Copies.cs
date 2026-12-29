@@ -106,11 +106,13 @@ internal sealed partial class GenericCopies
 
         foreach (EventDefinition @event in original.Events)
         {
-            copy.Events.Add(new EventDefinition(@event.Name, @event.Attributes, Map(@event.EventType, parameters))
+            var newEvent = new EventDefinition(@event.Name, @event.Attributes, Map(@event.EventType, parameters))
             {
                 AddMethod = _members[(copy, @event.AddMethod)],
                 RemoveMethod = _members[(copy, @event.RemoveMethod)],
-            });
+            };
+            copy.Events.Add(newEvent);
+            CopyAttributes(@event, newEvent);
         }
     }
 
@@ -166,6 +168,14 @@ internal sealed partial class GenericCopies
         {
             foreach (MethodDefinition related in SameVirtualMethod(original).ToList())
             {
+                foreach ((GenericParameter parameter, GenericParameter same) in original.GenericParameters.Zip(related.GenericParameters))
+                {
+                    if (_usedWith.TryGetValue(parameter, out TypeReference? used))
+                    {
+                        _usedWith.TryAdd(same, used);
+                    }
+                }
+
                 // Without one of them, a call would end up in the wrong class.
                 MethodDefinition other = CopyMethod(related);
                 _uses.Add((CopyThatContains(copy)!, CopyThatContains(other)!));
@@ -191,14 +201,9 @@ internal sealed partial class GenericCopies
     /// <summary>What this project calls first is needed; what is only for others may be left out.</summary>
     private void Need(IMemberDefinition copy)
     {
-        IMemberDefinition whole = CopyThatContains(copy)!;
         if (!_forOthers)
         {
-            _needed.Add(whole);
-            if (_lastEmbedding is not null)
-            {
-                _madeFor.TryAdd(whole, _lastEmbedding);
-            }
+            _needed.Add(CopyThatContains(copy)!);
         }
     }
 
@@ -287,6 +292,7 @@ internal sealed partial class GenericCopies
             var newParameter = new GenericParameter(parameter.Name, copy) { Attributes = parameter.Attributes };
             copy.GenericParameters.Add(newParameter);
             parameters.Map[parameter] = newParameter;
+            _originalParameters.Add(newParameter, parameter);
             CopyAttributes(parameter, newParameter);
             if (loosen && HasClass(parameter))
             {

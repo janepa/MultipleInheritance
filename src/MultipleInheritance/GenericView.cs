@@ -74,7 +74,9 @@ internal abstract class GenericView(object source)
     private static Func<object, object>? FindFactory(Type from, Type to)
     {
         Type definition = to.GetGenericTypeDefinition();
-        foreach (Type candidate in from.IsSubclassOf(typeof(Delegate)) ? [from] : from.GetInterfaces())
+
+        // The items of a 'List<IEnumerable<AmphibiousCar>>' are of an interface, which isn't one of its own interfaces.
+        foreach (Type candidate in from.IsSubclassOf(typeof(Delegate)) ? [from] : from.IsInterface ? [from, .. from.GetInterfaces()] : from.GetInterfaces())
         {
             if (candidate.IsGenericType && IsSame(candidate.GetGenericTypeDefinition(), definition) && Converts(definition, candidate, to))
             {

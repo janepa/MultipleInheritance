@@ -735,6 +735,64 @@ public sealed class GenericCodeTests : ProgramTests
         """);
 
     [Fact]
+    public Task ListsOfInterfaces() => Runs("""
+        public partial class AmphibiousCar : Car, Boat { }
+
+        static class P
+        {
+            static void Main()
+            {
+                List<AmphibiousCar> fleet = [new(), new()];
+                var fleets = new List<IEnumerable<AmphibiousCar>> { fleet };
+                IEnumerable<IEnumerable<Boat>> boats = fleets;
+                Chk.Eq(2, boats.Single().Count());
+                Chk.Eq(1.0, boats.SelectMany(b => b).Sum(b => b.Draft));
+
+                object any = fleets;
+                Chk.Ok(any is IEnumerable<IEnumerable<Boat>>);
+                Chk.Ok(any is not IEnumerable<IReadOnlyList<Boat>>);
+
+                Func<IEnumerable<AmphibiousCar>> find = () => fleet;
+                Func<IEnumerable<Boat>> findBoats = find;
+                Chk.Eq(2, findBoats().Count());
+            }
+        }
+        """);
+
+    [Fact]
+    public Task AttributesInACopy() => Runs("""
+        using System.ComponentModel;
+
+        public partial class AmphibiousCar : Car, Boat { }
+
+        public class Harbor<T>
+            where T : Boat
+        {
+            [Description("opened")]
+            public event Action? Opened;
+
+            [Description("berths")]
+            public int Berths { get; set; }
+
+            [Description("open")]
+            public void Open() => Opened?.Invoke();
+        }
+
+        static class P
+        {
+            static string Descriptions(Type type) => string.Join(" ", type.GetMembers()
+                .SelectMany(m => m.GetCustomAttributes(typeof(DescriptionAttribute), false))
+                .Select(a => ((DescriptionAttribute)a).Description).Order());
+
+            static void Main()
+            {
+                Chk.Eq("berths open opened", Descriptions(typeof(Harbor<Boat>)));
+                Chk.Eq("berths open opened", Descriptions(typeof(Harbor<AmphibiousCar>)));
+            }
+        }
+        """);
+
+    [Fact]
     public Task NullListsAndEquality() => Runs("""
         public partial class AmphibiousCar : Car, Boat
         {

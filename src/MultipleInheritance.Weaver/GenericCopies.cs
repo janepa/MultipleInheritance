@@ -232,7 +232,7 @@ internal sealed partial class GenericCopies(ModuleDefinition module)
                 if (instruction.Operand is TypeReference { HasGenericParameters: true } open && open.TryResolve() is { } definition && _types.Keys.Any(k => k.Type == definition))
                 {
                     string name = Display(definition);
-                    TypeReference? used = _types.Where(t => t.Key.Type == definition).Select(t => _madeFor.GetValueOrDefault(CopyThatContains(t.Value)!)).FirstOrDefault(t => t is not null);
+                    TypeReference? used = definition.GenericParameters.Select(UsedWith).FirstOrDefault(t => t is not null);
                     string example = used is null ? $"some types '{name}'" : $"'{name}<{Display(used)}>'";
                     _problems.Add(WeavingProblem.At(method, instruction, "MIW010", isError: false,
                         $"'typeof({name}<>)' isn't the definition of {example}: .NET doesn't allow that type, so at run time it's made from a hidden copy of '{name}'"));
@@ -350,7 +350,8 @@ internal sealed partial class GenericCopies(ModuleDefinition module)
         GenericParameter? parameter = FindLoose(type);
         string name = parameter?.Name ?? Display(type);
         string required = parameter is not null && _loose[parameter] is { } @class ? Display(@class) : "the class of its constraint";
-        Fail($"{reason}. That only works if '{name}' derives from '{required}', but the program uses it with {UsedType(_copy)}, which only embeds it. Use this code with '{required}' instead, or change this line", instruction);
+        string used = parameter is not null && UsedWith(parameter) is { } argument ? $"'{Display(argument)}'" : "a class";
+        Fail($"{reason}. That only works if '{name}' derives from '{required}', but the program uses it with {used}, which only embeds it. Use this code with '{required}' instead, or change this line", instruction);
 
         GenericParameter? FindLoose(TypeReference type) => type switch
         {
@@ -361,12 +362,30 @@ internal sealed partial class GenericCopies(ModuleDefinition module)
         };
     }
 
-    /// <summary>An argument that a copy was made for, to name in its problems.</summary>
-    private readonly Dictionary<IMemberDefinition, TypeReference> _madeFor = [];
-    private TypeReference? _lastEmbedding;
+    /// <summary>For the type parameters of originals, the first argument that needed a copy, to name in problems.</summary>
+    private readonly Dictionary<GenericParameter, TypeReference> _usedWith = [];
 
-    private string UsedType(IMemberDefinition? copy) =>
-        copy is not null && _madeFor.TryGetValue(copy, out TypeReference? type) ? $"'{Display(type)}'" : "a class";
+    /// <summary>For the type parameters of copies. An original can be a copy too.</summary>
+    private readonly Dictionary<GenericParameter, GenericParameter> _originalParameters = [];
+
+    private (GenericParameter? Parameter, TypeReference? Argument) _lastEmbedding;
+
+    /// <summary>
+    /// The argument of the type parameter, or else of one that gets the same: the original's, the one that a nested type
+    /// repeats from the type around it, or the <c>T</c> of <c>U : T</c>.
+    /// </summary>
+    private TypeReference? UsedWith(GenericParameter parameter)
+    {
+        if (_usedWith.TryGetValue(parameter, out TypeReference? used))
+        {
+            return used;
+        }
+
+        GenericParameter? original = _originalParameters.GetValueOrDefault(parameter);
+        GenericParameter? outer = (parameter.Owner as TypeDefinition)?.DeclaringType?.GenericParameters.ElementAtOrDefault(parameter.Position);
+        return parameter.Constraints.Select(c => c.ConstraintType).Prepend(outer).Prepend(original).OfType<GenericParameter>()
+            .Select(UsedWith).FirstOrDefault(t => t is not null);
+    }
 
     /// <summary>The copy that <paramref name="member"/> is, or is a part of.</summary>
     private static IMemberDefinition? CopyThatContains(IMemberDefinition member)
