@@ -2,7 +2,7 @@
 
   <!--
     Build tool used by build/MultipleInheritance.Weaver.targets:
-      rewrite - before CoreCompile, makes type tests on multiple-inheritance types compile (Roslyn).
+      rewrite - before CoreCompile, gives type tests separate inputs, so that the compiler keeps them all (Roslyn).
       weave   - after CoreCompile, redirects isinst/castclass/unbox to the runtime helpers (Mono.Cecil).
   -->
   <PropertyGroup>
@@ -36,6 +36,7 @@
     <Compile Include="..\Shared\DeclaredBases.cs" Link="DeclaredBases.cs" />
     <Compile Include="..\Shared\GenericViews.cs" Link="GenericViews.cs" />
     <Compile Include="..\Shared\PluginVersion.cs" Link="PluginVersion.cs" />
+    <Compile Include="..\Shared\SharedNames.cs" Link="SharedNames.cs" />
     <Compile Include="..\Shared\SymbolExtensions.cs" Link="SymbolExtensions.cs" />
   </ItemGroup>
 

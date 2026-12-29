@@ -1,10 +1,13 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
 using Xunit;
 
 namespace MultipleInheritance.Tests;
@@ -42,6 +45,39 @@ public class CompilerExtensionReloadTests
         // And the rules hold, now through the new copy.
         Assert.Empty(CompilerExtensionTests.Compile("public static bool M(Carousel c) => c is Horse h and System.DateTime s and Point p;", optOut: false, out _));
         Assert.Contains(CompilerExtensionTests.Compile("public static bool M(Point p) => p is Horse h;", optOut: false, out _), d => d.Id == "CS8121");
+    }
+
+    [Fact]
+    public void MissingCompilerMember_IsNamed_AndNothingIsPatched()
+    {
+        // A build for another compiler: it looks for a method that this one doesn't have.
+        using var build = AssemblyDefinition.ReadAssembly(typeof(CompilerExtension.CompilerExtension).Assembly.Location);
+        Instruction name = build.MainModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+            .Single(i => i.Operand is "GetOverriddenMethod");
+        name.Operand = "GetReplacedMethod";
+        build.MainModule.Mvid = Guid.NewGuid(); // Harmony tells builds apart by this
+        var image = new MemoryStream();
+        build.Write(image);
+        image.Position = 0;
+        CompilerExtension.CompilerExtension.Apply();
+        int patches = PatchOwners().Length;
+        object? applied = AppDomain.CurrentDomain.GetData(Marker);
+        AppDomain.CurrentDomain.SetData(Marker, "an older build");
+        try
+        {
+            Type extension = new AssemblyLoadContext("Other compiler").LoadFromStream(image).GetType(typeof(CompilerExtension.CompilerExtension).FullName!)!;
+
+            extension.GetMethod("Apply")!.Invoke(null, null);
+
+            Assert.False((bool)extension.GetProperty("IsApplied")!.GetValue(null)!);
+            Assert.Equal("'OverriddenMethodTypeParameterMap.GetReplacedMethod' was not found", extension.GetProperty("FailureReason")!.GetValue(null));
+            // The patches of the build before are still there: it finds out before it replaces them.
+            Assert.Equal(patches, PatchOwners().Length);
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.SetData(Marker, applied);
+        }
     }
 
     [Fact]

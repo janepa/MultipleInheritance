@@ -18,8 +18,6 @@ namespace MultipleInheritance.Rider;
 /// </summary>
 internal static class EmbeddedOverrides
 {
-    private const string OverridesPrefix = "__OverridesOf";
-
     /// <summary>
     /// Whether <paramref name="member"/>, an <c>override</c>, overrides a member of an embedded base. Rider has one error
     /// for both "nothing to override" (CS0115, wrong here) and "the real base class has something else of that name"
@@ -27,7 +25,7 @@ internal static class EmbeddedOverrides
     /// </summary>
     public static bool Contains(IOverridableMember member) =>
         member.ContainingType is { } type
-        && Classes(type).SelectMany(c => c.GetMembers()).OfType<IOverridableMember>().Any(m => m.IsOverride && HasSameSignature(m, member))
+        && OverrideClasses(type).Any(c => Overrides(c, member))
         && !RealBases(type).SelectMany(c => c.GetMembers()).Any(m => m.ShortName == member.ShortName && m.GetElementType() != member.GetElementType())
         && Package.IsUsedBy(member.Module);
 
@@ -50,9 +48,16 @@ internal static class EmbeddedOverrides
         IList<ITypeParameter> to = method.TypeParameters;
         int index = to.IndexOf(parameter);
         if (index < 0 || method.ContainingType is not { } type
-            || Classes(type).FirstOrDefault(c => c.GetMembers().OfType<IMethod>().Any(m => m.IsOverride && HasSameSignature(m, method)))?.GetBaseClassType() is not { } embedded
-            || Members(embedded, withObject: false).FirstOrDefault(m => !m.Member.IsOverride && HasSameSignature(m.Member, method, m.Substitution)) is not { Member: IMethod inherited } declared
+            || OverrideClasses(type).FirstOrDefault(c => Overrides(c, method))?.GetBaseClassType() is not { } embedded
             || !Package.IsUsedBy(method.Module))
+        {
+            return null;
+        }
+
+        // The declaration that has the constraints: overrides of it, in the base or its ancestors, only inherit them.
+        OverridableMemberInstance? declared = Members(embedded, withObject: false)
+            .FirstOrDefault(m => !m.Member.IsOverride && HasSameSignature(m.Member, method, m.Substitution));
+        if (declared is not { Member: IMethod inherited })
         {
             return null;
         }
@@ -69,10 +74,12 @@ internal static class EmbeddedOverrides
                 ?? new[] { declaration }.OfType<ITypeMemberDeclaration>())
             .Select(d => d.DeclaredElement).OfType<ITypeMember>();
         return Package.IsUsedBy(declaration.GetPsiModule()) && members.Any(member => member.ContainingType is { } type
-            && TypeRelations.EmbeddedClasses(type).Select(b => b.GetTypeElement()).OfType<IClass>()
-                .SelectMany(c => RealBases(c).Prepend(c)).Where(c => !c.IsObjectClass()).SelectMany(c => c.GetMembers())
-                .Any(m => m.ShortName == member.ShortName && m.GetAccessRights() != AccessRights.PRIVATE
-                    && (m is not IOverridableMember x || member is not IOverridableMember y || x.GetElementType() != y.GetElementType() || HasSameSignature(x, y))));
+            && TypeRelations.EmbeddedClasses(type).Select(b => b.GetTypeElement()).OfType<IClass>().SelectMany(AllMembers).Any(m => Hides(member, m)));
+
+        // Two members of the same kind can be overloads of each other.
+        static bool Hides(ITypeMember member, ITypeMember other) =>
+            other.ShortName == member.ShortName && other.GetAccessRights() != AccessRights.PRIVATE
+            && (other is not IOverridableMember x || member is not IOverridableMember y || x.GetElementType() != y.GetElementType() || HasSameSignature(x, y));
     }
 
     /// <summary>
@@ -188,9 +195,9 @@ internal static class EmbeddedOverrides
         }
 
         // The base whose member is overridden comes first; else the first that has one, as in the generated code.
-        IDeclaredType? embedded = Classes(type).FirstOrDefault(c => c.GetMembers().OfType<IOverridableMember>().Any(m => m.IsOverride && Matches(m)))?.GetBaseClassType()
+        IDeclaredType? embedded = OverrideClasses(type).FirstOrDefault(c => c.GetMembers().OfType<IOverridableMember>().Any(m => m.IsOverride && Matches(m)))?.GetBaseClassType()
             ?? TypeRelations.EmbeddedClasses(type).FirstOrDefault(b => b.GetTypeElement() is IClass c
-                && RealBases(c).Prepend(c).Where(a => !a.IsObjectClass()).SelectMany(a => a.GetMembers()).Any(m => Matches(m) && !m.IsStatic && m.GetAccessRights() != AccessRights.PRIVATE));
+                && AllMembers(c).Any(m => Matches(m) && !m.IsStatic && m.GetAccessRights() != AccessRights.PRIVATE));
         if (embedded is null || !Package.IsUsedBy(access.GetPsiModule()))
         {
             return null;
@@ -225,7 +232,7 @@ internal static class EmbeddedOverrides
             && method.ShortName == real[0].ShortName
             && method.Parameters.Select(p => p.ShortName)
                 .SequenceEqual(arguments.Select(a => a.NameIdentifier is null && a.Value is IReferenceExpression { QualifierExpression: null } value ? value.NameIdentifier?.Name : null))
-            && Classes(type).SelectMany(c => c.GetMembers()).OfType<IOverridableMember>().Any(m => m.IsOverride && HasSameSignature(m, method));
+            && OverrideClasses(type).Any(c => Overrides(c, method));
     }
 
     private static IEnumerable<IClass> RealBases(ITypeElement type)
@@ -236,8 +243,16 @@ internal static class EmbeddedOverrides
         }
     }
 
-    private static IEnumerable<IClass> Classes(ITypeElement type) =>
-        type.NestedTypes.OfType<IClass>().Where(c => c.ShortName.StartsWith(OverridesPrefix, StringComparison.Ordinal));
+    /// <summary>The members of a class and its base classes, except those of <c>object</c>.</summary>
+    private static IEnumerable<ITypeMember> AllMembers(IClass type) =>
+        RealBases(type).Prepend(type).Where(c => !c.IsObjectClass()).SelectMany(c => c.GetMembers());
+
+    /// <summary>The generated subclasses of the embedded bases, <c>__OverridesOfBoat</c>.</summary>
+    private static IEnumerable<IClass> OverrideClasses(ITypeElement type) =>
+        type.NestedTypes.OfType<IClass>().Where(c => c.ShortName.StartsWith(SharedNames.OverridesTypePrefix, StringComparison.Ordinal));
+
+    private static bool Overrides(IClass overrideClass, IOverridableMember member) =>
+        overrideClass.GetMembers().OfType<IOverridableMember>().Any(m => m.IsOverride && HasSameSignature(m, member));
 
     private static bool IsIndexer(ITypeMember member) => member is IProperty { Parameters.Count: > 0 };
 

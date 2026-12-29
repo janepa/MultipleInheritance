@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Tags;
 
 namespace MultipleInheritance.CodeFixes;
 
@@ -21,6 +23,23 @@ internal sealed class Overridable(INamedTypeSymbol baseType, ISymbol member, Acc
 
     /// <summary>Name and parameter types: what an override must match.</summary>
     public string Key { get; } = key;
+
+    /// <summary>What a completion list picks the icon by.</summary>
+    public ImmutableArray<string> CompletionTags =>
+    [
+        Member switch
+        {
+            IPropertySymbol => WellKnownTags.Property,
+            IEventSymbol => WellKnownTags.Event,
+            _ => WellKnownTags.Method,
+        },
+        Access switch
+        {
+            Accessibility.Public => WellKnownTags.Public,
+            Accessibility.Internal => WellKnownTags.Internal,
+            _ => WellKnownTags.Protected,
+        },
+    ];
 }
 
 /// <summary>What the IDE components need to know about a type's embedded class bases.</summary>

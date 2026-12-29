@@ -18,8 +18,6 @@ namespace MultipleInheritance.Weaver;
 /// </summary>
 internal sealed class InheritedAttributes(ModuleDefinition module)
 {
-    private const string InheritsAttribute = "MultipleInheritance.InheritsAttribute`1";
-    private const string RepeatAttribute = "MultipleInheritance.RepeatAttributesAttribute";
 
     private readonly HashSet<TypeDefinition> _done = [];
     private readonly List<WeavingProblem> _problems = [];
@@ -54,7 +52,7 @@ internal sealed class InheritedAttributes(ModuleDefinition module)
         }
 
         AddThoseOfBases(type, bases);
-        foreach (TypeDefinition subclass in type.NestedTypes.Where(t => t.Name.StartsWith("__OverridesOf", StringComparison.Ordinal)))
+        foreach (TypeDefinition subclass in type.NestedTypes.Where(t => t.Name.StartsWith(SharedNames.OverridesTypePrefix, StringComparison.Ordinal)))
         {
             AddThoseOfOverridden(type, subclass);
         }
@@ -72,14 +70,8 @@ internal sealed class InheritedAttributes(ModuleDefinition module)
             {
                 // Not until the end: one class can have two routes.
                 var ofThisClass = new HashSet<string>();
-                foreach (CustomAttribute attribute in ancestor.CustomAttributes)
+                foreach (CustomAttribute attribute in ancestor.CustomAttributes.Where(IsForDerivedTypes))
                 {
-                    string name = attribute.AttributeType.GetElementType().FullName;
-                    if (!AttributeRules.IsForDerivedTypes(Namespace(attribute), name) || IsPermission(attribute) || !Usage(attribute).IsInherited)
-                    {
-                        continue;
-                    }
-
                     // The type's own one replaces it, as does one of a class that is closer to the base.
                     string kind = Kind(attribute);
                     bool isExclusive = IsExclusive(attribute);
@@ -111,6 +103,9 @@ internal sealed class InheritedAttributes(ModuleDefinition module)
             }
         }
     }
+
+    private static bool IsForDerivedTypes(CustomAttribute attribute) =>
+        AttributeRules.IsForDerivedTypes(Namespace(attribute), attribute.AttributeType.GetElementType().FullName) && !IsPermission(attribute) && Usage(attribute).IsInherited;
 
     /// <summary>The generated subclass overrides the same members of the base that the type does.</summary>
     private void AddThoseOfOverridden(TypeDefinition type, TypeDefinition subclass)
@@ -156,7 +151,7 @@ internal sealed class InheritedAttributes(ModuleDefinition module)
     /// <summary>What C# couldn't write on a generated member, and on its parameters.</summary>
     private void Repeat(IMemberDefinition source, IMemberDefinition member)
     {
-        member.CustomAttributes.Remove(member.CustomAttributes.First(a => a.AttributeType.FullName == RepeatAttribute));
+        member.CustomAttributes.Remove(member.CustomAttributes.First(a => a.AttributeType.FullName == SharedNames.RepeatAttributesAttribute));
         AttributeTargets target = member is MethodDefinition ? AttributeTargets.Method : AttributeTargets.Property;
         foreach (CustomAttribute attribute in AttributesOf(source).Where(a => AttributeRules.IsForLibraries(Namespace(a)) && Usage(a).Targets.HasFlag(target)).ToList())
         {
@@ -190,7 +185,7 @@ internal sealed class InheritedAttributes(ModuleDefinition module)
     /// <summary>The member of the base that the generator named in <c>[RepeatAttributes(typeof(Boat))]</c>.</summary>
     private static IMemberDefinition? RepeatedFrom(IMemberDefinition member)
     {
-        if (member.CustomAttributes.FirstOrDefault(a => a.AttributeType.FullName == RepeatAttribute) is not { ConstructorArguments: [{ Value: TypeReference declaring }] }
+        if (member.CustomAttributes.FirstOrDefault(a => a.AttributeType.FullName == SharedNames.RepeatAttributesAttribute) is not { ConstructorArguments: [{ Value: TypeReference declaring }] }
             || declaring.TryResolve() is not { } type)
         {
             return null;
@@ -206,9 +201,9 @@ internal sealed class InheritedAttributes(ModuleDefinition module)
 
     /// <summary>The bases that the type embeds. Those that mention a type parameter are in a generated interface.</summary>
     private static IEnumerable<TypeDefinition> EmbeddedBases(TypeDefinition type) =>
-        type.CustomAttributes.Where(a => a.AttributeType.GetElementType().FullName == InheritsAttribute)
+        type.CustomAttributes.Where(a => a.AttributeType.GetElementType().FullName == SharedNames.InheritsAttribute)
             .Select(a => ((GenericInstanceType)a.AttributeType).GenericArguments[0])
-            .Concat(type.NestedTypes.Where(t => t.Name == DeclaredBases.GenericBasesName).SelectMany(t => t.Methods).SelectMany(m => m.Parameters).Select(p => p.ParameterType))
+            .Concat(type.NestedTypes.Where(t => t.Name == SharedNames.GenericBasesInterface).SelectMany(t => t.Methods).SelectMany(m => m.Parameters).Select(p => p.ParameterType))
             .Select(t => t.TryResolve()).OfType<TypeDefinition>();
 
     /// <summary>The class, what it embeds, and its base classes, closest first. A reference assembly isn't woven, so the bases are asked too.</summary>

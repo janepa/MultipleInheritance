@@ -218,8 +218,7 @@ public class RewriterTests
         CSharpCompilation compilation = CreateCompilation(
             Mustang + "}\npublic static class Uses\n{\n    public static int M(object o, int x)\n    {\n" + body + "\n    }\n}\n", out SyntaxTree code);
         RewrittenDocument document = SourceRewriter.Rewrite(compilation, TestContext.Current.CancellationToken).Single(d => d.Original == code);
-        CSharpCompilation rewritten = compilation.ReplaceSyntaxTree(
-            code, Parse(document.Header + $"#line 1 \"{code.FilePath}\"\n" + document.Text));
+        CSharpCompilation rewritten = compilation.ReplaceSyntaxTree(code, Parse(document.ToSource()));
 
         Assert.Equal(Breakpoints(compilation.ReplaceSyntaxTree(code, Parse(code.ToString()))), Breakpoints(rewritten));
 

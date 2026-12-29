@@ -29,6 +29,21 @@ internal static partial class TypeEmitter
                 return;
             }
 
+            MatchOverrides(members, classBases);
+            if (_target.IsAbstract)
+            {
+                LeaveAbstractMembersOpen(classBases, existing);
+            }
+
+            ReportHiddenVirtualMembers(classBases);
+            HashSet<BaseInfo> rejected = CheckOverriddenBases(classBases);
+            DecideAbstractBases(classBases, rejected);
+        }
+
+        /// <summary>Finds what each <c>override</c> of the target overrides in its embedded bases.</summary>
+        /// <param name="members">Those that override nothing in the real base classes.</param>
+        private void MatchOverrides(List<ISymbol> members, List<BaseInfo> classBases)
+        {
             foreach (ISymbol member in members)
             {
                 foreach (BaseInfo b in classBases)
@@ -64,25 +79,21 @@ internal static partial class TypeEmitter
                     }
                 }
             }
+        }
 
-            if (_target.IsAbstract)
-            {
-                LeaveAbstractMembersOpen(classBases, existing);
-            }
-
-            ReportHiddenVirtualMembers(classBases);
+        /// <summary>
+        /// Decides how the bases with overrides are created. Takes back the overrides of one that can't be a subclass, and
+        /// reports why. For the others, reports the abstract members that are still missing (MI0013).
+        /// </summary>
+        /// <returns>The bases whose overrides were taken back.</returns>
+        private HashSet<BaseInfo> CheckOverriddenBases(List<BaseInfo> classBases)
+        {
             var rejected = new HashSet<BaseInfo>();
             foreach (BaseInfo b in classBases.Where(b => b.IsOverridden))
             {
                 string? arguments = SubclassConstructorArguments(b.Type);
                 b.IsCreatedByConstructor = arguments is null || (CreatingConstructors(b.Type).Any() && IsCreatedInOwnConstructor(b.Type));
-                string? reason =
-                    _targetIsStruct ? $"'{TargetMessageName}' is a struct, so the base cannot call back into it (a struct is copied)"
-                    : _languageVersion < LanguageVersion.CSharp12 ? "overriding members of an embedded base needs C# 12 or later"
-                    : arguments is not null || CreatingConstructors(b.Type).Any() ? null
-                    : HasRequiredMembers(b.Type) ? $"'{b.Type.ToDisplayString(MessageFormat)}' has required members, which only the code that creates it can set"
-                    : b.Type.IsAbstract ? $"'{b.Type.ToDisplayString(MessageFormat)}' is abstract and has no constructor that a subclass can call without arguments"
-                    : $"'{b.Type.ToDisplayString(MessageFormat)}' has no constructor that a subclass can call";
+                string? reason = SubclassProblem(b, arguments);
                 if (reason is not null)
                 {
                     foreach (OverrideInfo o in b.Overrides)
@@ -106,13 +117,33 @@ internal static partial class TypeEmitter
                 b.BaseConstructorArguments = arguments;
             }
 
+            return rejected;
+        }
+
+        /// <summary>Why the base can't be created as a subclass that calls the overrides; null if it can.</summary>
+        /// <param name="arguments">Its <see cref="SubclassConstructorArguments"/>.</param>
+        private string? SubclassProblem(BaseInfo b, string? arguments) =>
+            _targetIsStruct ? $"'{TargetMessageName}' is a struct, so the base cannot call back into it (a struct is copied)"
+            : _languageVersion < LanguageVersion.CSharp12 ? "overriding members of an embedded base needs C# 12 or later"
+            : arguments is not null || CreatingConstructors(b.Type).Any() ? null
+            : HasRequiredMembers(b.Type) ? $"'{b.Type.ToDisplayString(MessageFormat)}' has required members, which only the code that creates it can set"
+            : b.Type.IsAbstract ? $"'{b.Type.ToDisplayString(MessageFormat)}' is abstract and has no constructor that a subclass can call without arguments"
+            : $"'{b.Type.ToDisplayString(MessageFormat)}' has no constructor that a subclass can call";
+
+        /// <summary>
+        /// Decides whether an abstract base of which nothing is overridden can be created anyway, as a subclass that adds
+        /// nothing. Reports MI0019 if it can't because of its abstract members.
+        /// </summary>
+        /// <param name="rejected">The bases that already have an error about their overrides.</param>
+        private void DecideAbstractBases(List<BaseInfo> classBases, HashSet<BaseInfo> rejected)
+        {
             foreach (BaseInfo b in classBases.Where(b => b.Type.IsAbstract && !b.IsOverridden && !rejected.Contains(b) && SharedDefault(b.Type) is null))
             {
                 bool canCreate = SubclassConstructorArguments(b.Type) is not null;
                 List<ISymbol> missing = UnimplementedMembers(b.Type, []);
                 if (missing.Count == 0)
                 {
-                    b.IsCreatedAsPlainSubclass = canCreate && _targetIsStruct;
+                    b.IsCreatedAsEmptySubclass = canCreate && _targetIsStruct;
                     b.IsCreatedAsSubclass = canCreate && !_targetIsStruct && _languageVersion >= LanguageVersion.CSharp12;
                 }
                 else if (canCreate && !_target.IsAbstract && missing.All(m => OverrideAccessibility(m) is not null) && !IsPassedInOwnConstructor(b.Type))
@@ -186,19 +217,11 @@ internal static partial class TypeEmitter
             return !isTaken
                 && OverrideAccessibility(member) is not null
                 && !(member is IPropertySymbol property && new[] { property.GetMethod, property.SetMethod }.Any(a => a is not null && OverrideAccessibility(a) is null))
-                && !TypesIn(member).Any(IsLessAccessible)
+                && !TypesOf(member).Any(IsLessAccessible)
                 && CreateCandidate(member, b) is not null
                 && _openMembers.All(o => o.Name != member.Name || o.Kind == CandidateKind.Indexer
                     || (o.Symbol.Kind == member.Kind && (!HasSameSignature(o.Symbol, member) || OverrideProblem(o.Symbol, member) is null)));
         }
-
-        private static IEnumerable<ITypeSymbol> TypesIn(ISymbol member) => member switch
-        {
-            IMethodSymbol m => m.Parameters.Select(p => p.Type).Append(m.ReturnType),
-            IPropertySymbol p => p.Parameters.Select(x => x.Type).Append(p.Type),
-            IEventSymbol e => [e.Type],
-            _ => [],
-        };
 
         /// <summary>Whether a constructor of the target passes on an object that can be the base: <c>: this(new Square())</c>.</summary>
         private bool IsPassedInOwnConstructor(INamedTypeSymbol type) =>
@@ -217,7 +240,7 @@ internal static partial class TypeEmitter
         private void ReportHiddenVirtualMembers(List<BaseInfo> classBases)
         {
             // Without the compiler extension, nothing of an embedded base can be overridden.
-            if (_targetIsStruct || _compilation.SyntaxTrees.FirstOrDefault()?.Options.PreprocessorSymbolNames.Contains(ExtensionOptOutSymbol) == true)
+            if (_targetIsStruct || _compilation.SyntaxTrees.FirstOrDefault()?.Options.PreprocessorSymbolNames.Contains(SharedNames.OptOutSymbol) == true)
             {
                 return;
             }
@@ -250,9 +273,6 @@ internal static partial class TypeEmitter
                 }
             }
         }
-
-        /// <summary>The compiler extension's OptOutSymbol.</summary>
-        private const string ExtensionOptOutSymbol = "MULTIPLE_INHERITANCE_NO_COMPILER_EXTENSION";
 
         private bool HidesRealMember(ISymbol member) =>
             _target.BaseTypes.Any(type =>
@@ -596,7 +616,8 @@ internal static partial class TypeEmitter
                 {
                     set.Add(overridden);
                 }
-            }        }
+            }
+        }
 
         private static bool InheritsFrom(INamedTypeSymbol type, INamedTypeSymbol candidateBase) =>
             type.BaseTypes.Any(current => current.IsSameAs(candidateBase));
@@ -620,7 +641,7 @@ internal static partial class TypeEmitter
                         && !c.Symbol.IsAbstract
                         && !overridden.Contains(KeyOf(c.Symbol)))
                     // A public member can hide one of the base's base that isn't.
-                    .GroupBy(c => $"{c.Kind}:{c.Key}")
+                    .GroupBy(IdOf)
                     .Select(same => same.OrderBy(c => RankOf(c.Symbol, b)).First()));
             }
 

@@ -14,7 +14,8 @@ namespace MultipleInheritance.Weaver;
 /// embedded by <c>[Inherits&lt;T&gt;]</c>. The same for <c>catch</c>, and for calls to .NET's own code that tests or copies
 /// such objects: <c>Enumerable.OfType</c>, <c>Enumerable.Cast</c>, <c>MemberwiseClone</c>, and what compiles expression trees. Before that,
 /// <see cref="GenericCopies"/> makes generic code work with a type that only embeds what a constraint asks for.
-/// <see cref="InheritedAttributes"/> adds the attributes that a type would inherit from its bases.
+/// <see cref="InheritedAttributes"/> adds the attributes that a type would inherit from its bases, and
+/// <see cref="BaseCreation"/> and <see cref="BaseRegistration"/> complete the constructors.
 /// </summary>
 public static class IlWeaver
 {
@@ -24,9 +25,6 @@ public static class IlWeaver
     public sealed record Result(int Rewritten, bool AlreadyWoven, bool HasCopiesForOthers, IReadOnlyList<WeavingProblem> Warnings);
 
     private const string MarkerTypeName = "<MultipleInheritance>Woven";
-    private const string RuntimeNamespace = "MultipleInheritance";
-    private const string RuntimeTypeName = "InheritanceRuntime";
-    private const string ExpressionsTypeName = "InheritanceExpressions";
 
     /// <summary>What <c>key</c> is when the compiler didn't sign the assembly although it has a public key.</summary>
     public const string NotSigned = "none";
@@ -35,44 +33,8 @@ public static class IlWeaver
     /// <exception cref="WeavingException">Code that can't work with multiple inheritance.</exception>
     public static Result Weave(string assemblyPath, string runtimePath, IEnumerable<string> references, string? key)
     {
-        string pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
-        bool hasPdbFile = File.Exists(pdbPath);
-        bool isWindowsPdb = hasPdbFile && IsWindowsPdb(pdbPath);
-
-        // Everything is read into memory so no file handle is held when the result is written back.
-        byte[] assemblyBytes = File.ReadAllBytes(assemblyPath);
-        using var resolver = new DefaultAssemblyResolver();
-        resolver.AddSearchDirectory(Path.GetDirectoryName(assemblyPath)!);
-        resolver.AddSearchDirectory(Path.GetDirectoryName(runtimePath)!);
-        foreach (string? directory in references.Where(r => r.Length > 0).Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            resolver.AddSearchDirectory(directory!);
-        }
-
-        ModuleDefinition Read() => ModuleDefinition.ReadModule(new MemoryStream(assemblyBytes), new ReaderParameters
-        {
-            AssemblyResolver = resolver,
-            ReadingMode = ReadingMode.Immediate,
-            ReadSymbols = true,
-            SymbolStream = hasPdbFile ? new MemoryStream(File.ReadAllBytes(pdbPath)) : null,
-            SymbolReaderProvider = isWindowsPdb ? new NativePdbReaderProvider()
-                : hasPdbFile ? new PortablePdbReaderProvider()
-                : new DefaultSymbolReaderProvider(throwIfNoSymbol: false),
-        });
-
-        ModuleDefinition read;
-        try
-        {
-            read = Read();
-        }
-        catch (SymbolsNotMatchingException)
-        {
-            // Left from a build before DebugType became 'none' or 'embedded'.
-            hasPdbFile = isWindowsPdb = false;
-            read = Read();
-        }
-
-        using ModuleDefinition module = read;
+        using DefaultAssemblyResolver resolver = CreateResolver(assemblyPath, runtimePath, references);
+        using ModuleDefinition module = Read(assemblyPath, resolver, out SymbolFormat symbols);
         if (module.Types.Any(t => t.Name == MarkerTypeName))
         {
             return new Result(0, AlreadyWoven: true, HasCopiesForOthers: false, []);
@@ -103,7 +65,7 @@ public static class IlWeaver
             }
 
             BaseCreation.Rewrite(type);
-            RegisterBasesInConstructors(type, except: CopyBasesInCopyConstructor(type));
+            BaseRegistration.Rewrite(type);
         }
 
         module.Types.Add(new TypeDefinition(
@@ -112,23 +74,102 @@ public static class IlWeaver
             TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
             module.TypeSystem.Object));
 
-        var writerParameters = new WriterParameters
+        Write(module, assemblyPath, symbols, key);
+        return new Result(rewritten, AlreadyWoven: false, copies.HasCopiesForOthers, [.. copies.Problems, .. attributes.Problems]);
+    }
+
+    private static IEnumerable<TypeDefinition> AllTypes(ModuleDefinition module)
+    {
+        var stack = new Stack<TypeDefinition>(module.Types);
+        while (stack.Count > 0)
+        {
+            TypeDefinition type = stack.Pop();
+            yield return type;
+            foreach (TypeDefinition nested in type.NestedTypes)
+            {
+                stack.Push(nested);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the assembly's files
+
+    private static DefaultAssemblyResolver CreateResolver(string assemblyPath, string runtimePath, IEnumerable<string> references)
+    {
+        var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(Path.GetDirectoryName(assemblyPath)!);
+        resolver.AddSearchDirectory(Path.GetDirectoryName(runtimePath)!);
+        foreach (string? directory in references.Where(r => r.Length > 0).Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            resolver.AddSearchDirectory(directory!);
+        }
+
+        return resolver;
+    }
+
+    /// <summary>Where the debug symbols are. They're written back in the same form.</summary>
+    private enum SymbolFormat
+    {
+        EmbeddedOrNone,
+        PortablePdb,
+        WindowsPdb,
+    }
+
+    private static ModuleDefinition Read(string assemblyPath, IAssemblyResolver resolver, out SymbolFormat symbols)
+    {
+        string pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
+        symbols = !File.Exists(pdbPath) ? SymbolFormat.EmbeddedOrNone
+            : IsWindowsPdb(pdbPath) ? SymbolFormat.WindowsPdb
+            : SymbolFormat.PortablePdb;
+
+        // Everything is read into memory so no file handle is held when the result is written back.
+        byte[] assemblyBytes = File.ReadAllBytes(assemblyPath);
+        try
+        {
+            return ReadWith(symbols);
+        }
+        catch (SymbolsNotMatchingException)
+        {
+            // Left from a build before DebugType became 'none' or 'embedded'.
+            symbols = SymbolFormat.EmbeddedOrNone;
+            return ReadWith(symbols);
+        }
+
+        ModuleDefinition ReadWith(SymbolFormat format) => ModuleDefinition.ReadModule(new MemoryStream(assemblyBytes), new ReaderParameters
+        {
+            AssemblyResolver = resolver,
+            ReadingMode = ReadingMode.Immediate,
+            ReadSymbols = true,
+            SymbolStream = format == SymbolFormat.EmbeddedOrNone ? null : new MemoryStream(File.ReadAllBytes(pdbPath)),
+            SymbolReaderProvider = format switch
+            {
+                SymbolFormat.WindowsPdb => new NativePdbReaderProvider(),
+                SymbolFormat.PortablePdb => new PortablePdbReaderProvider(),
+                _ => new DefaultSymbolReaderProvider(throwIfNoSymbol: false),
+            },
+        });
+    }
+
+    private static void Write(ModuleDefinition module, string assemblyPath, SymbolFormat symbols, string? key)
+    {
+        var parameters = new WriterParameters
         {
             DeterministicMvid = true,
             WriteSymbols = module.HasSymbols,
-            SymbolWriterProvider = !module.HasSymbols ? null
-                : isWindowsPdb ? new NativePdbWriterProvider()
-                : hasPdbFile ? new PortablePdbWriterProvider()
-                : new EmbeddedPortablePdbWriterProvider(),
+            SymbolWriterProvider = !module.HasSymbols ? null : symbols switch
+            {
+                SymbolFormat.WindowsPdb => new NativePdbWriterProvider(),
+                SymbolFormat.PortablePdb => new PortablePdbWriterProvider(),
+                _ => new EmbeddedPortablePdbWriterProvider(),
+            },
         };
 
-        if (module.Assembly?.Name.HasPublicKey == true && key != NotSigned && !TrySign(writerParameters, key))
+        if (module.Assembly?.Name.HasPublicKey == true && key != NotSigned && !TrySign(parameters, key))
         {
             Console.WriteLine($"{assemblyPath} : warning MIW005: {Path.GetFileName(assemblyPath)} is strong-named; it is not re-signed after weaving.");
         }
 
-        module.Write(assemblyPath, writerParameters);
-        return new Result(rewritten, AlreadyWoven: false, copies.HasCopiesForOthers, [.. copies.Problems, .. attributes.Problems]);
+        module.Write(assemblyPath, parameters);
     }
 
     /// <summary>The format before portable PDBs, which DebugType <c>full</c> and <c>pdbonly</c> still give on Windows.</summary>
@@ -158,19 +199,7 @@ public static class IlWeaver
         return true;
     }
 
-    private static IEnumerable<TypeDefinition> AllTypes(ModuleDefinition module)
-    {
-        var stack = new Stack<TypeDefinition>(module.Types);
-        while (stack.Count > 0)
-        {
-            TypeDefinition type = stack.Pop();
-            yield return type;
-            foreach (TypeDefinition nested in type.NestedTypes)
-            {
-                stack.Push(nested);
-            }
-        }
-    }
+    // ------------------------------------------------------------------ the instructions
 
     private static int Rewrite(MethodDefinition method, RuntimeHelpers helpers)
     {
@@ -192,7 +221,15 @@ public static class IlWeaver
                 continue;
             }
 
-            if (instruction.OpCode.Code is not (Code.Isinst or Code.Castclass or Code.Unbox_Any or Code.Unbox))
+            MethodReference? helper = instruction.OpCode.Code switch
+            {
+                Code.Isinst => helpers.IsInst,
+                Code.Castclass => helpers.CastClass,
+                Code.Unbox_Any => helpers.UnboxAny,
+                Code.Unbox => helpers.Unbox,
+                _ => null,
+            };
+            if (helper is null)
             {
                 continue;
             }
@@ -202,20 +239,6 @@ public static class IlWeaver
             if (!EnsureValueTypeKnown(operand))
             {
                 Console.WriteLine($"MultipleInheritance.Weaver : warning MIW004: could not resolve '{operand.FullName}' in {method.FullName}; left unchanged.");
-                continue;
-            }
-
-            MethodReference? helper = instruction.OpCode.Code switch
-            {
-                Code.Isinst => helpers.IsInst,
-                Code.Castclass => helpers.CastClass,
-                Code.Unbox_Any => helpers.UnboxAny,
-                Code.Unbox => helpers.Unbox,
-                _ => null,
-            };
-
-            if (helper is null)
-            {
                 continue;
             }
 
@@ -245,7 +268,7 @@ public static class IlWeaver
             return 0;
         }
 
-        MakeBranchesLong(method.Body);
+        method.Body.MakeBranchesLong();
         ILProcessor il = method.Body.GetILProcessor();
         foreach (ExceptionHandler handler in handlers)
         {
@@ -290,149 +313,6 @@ public static class IlWeaver
     /// <summary>A line number that debuggers skip.</summary>
     private const int HiddenLine = 0xfeefee;
 
-    /// <summary>A short branch reaches 127 bytes; one over code that is inserted may have to reach further.</summary>
-    internal static void MakeBranchesLong(MethodBody body)
-    {
-        foreach (Instruction branch in body.Instructions.Where(i => i.OpCode.OperandType == OperandType.ShortInlineBrTarget))
-        {
-            branch.OpCode = LongBranch(branch.OpCode.Code);
-        }
-    }
-
-    /// <summary>
-    /// Makes every constructor of a multiple-inheritance class end with a call to the generated
-    /// <c>__RegisterBases()</c>, which links the embedded bases back to the object for downcasts.
-    /// Hand-written constructors are covered too; a constructor that chains to another one registers
-    /// twice, which is harmless.
-    /// </summary>
-    private static void RegisterBasesInConstructors(TypeDefinition type, MethodDefinition? except)
-    {
-        MethodDefinition? register = type.Methods.FirstOrDefault(m =>
-            m.Name == "__RegisterBases" && !m.IsStatic && m.Parameters.Count == 0 && m.ReturnType.MetadataType == MetadataType.Void);
-        if (register is null || type.IsValueType)
-        {
-            return;
-        }
-
-        MethodReference target = InsideItsType(register);
-        foreach (MethodDefinition constructor in type.Methods.Where(m => m != except && m.IsConstructor && !m.IsStatic && m.HasBody))
-        {
-            MakeBranchesLong(constructor.Body);
-            ILProcessor il = constructor.Body.GetILProcessor();
-
-            // C# has no 'this' in a field initializer: 'Boat __base0 = __NewBase0(null)' gets the object here.
-            foreach (Instruction create in constructor.Body.Instructions.Where(i =>
-                i is { Operand: MethodReference called, Previous: { } argument } && i.OpCode == OpCodes.Call && argument.OpCode == OpCodes.Ldnull
-                && called.Name.StartsWith("__NewBase", StringComparison.Ordinal) && called.DeclaringType.Resolve() == type))
-            {
-                create.Previous.OpCode = OpCodes.Ldarg_0;
-            }
-
-            // Field initializers and the generated constructors store the bases before any code written by hand runs, so
-            // that code already finds the object from a base ('(AmphibiousCar)(Boat)this', an event, an override).
-            MethodDefinition? link = type.Methods.FirstOrDefault(m => m.Name == "__LinkBases" && !m.IsStatic && m.Parameters.Count == 0);
-            Instruction? stored = constructor.Body.Instructions.LastOrDefault(i =>
-                i.OpCode == OpCodes.Stfld && i.Operand is FieldReference field && field.Name.StartsWith("__base", StringComparison.Ordinal)
-                && field.DeclaringType.Resolve() == type);
-            if (link is not null && stored is not null)
-            {
-                Instruction call = il.Create(OpCodes.Call, InsideItsType(link));
-                il.InsertAfter(stored, call);
-                il.InsertAfter(stored, il.Create(OpCodes.Ldarg_0));
-            }
-
-            foreach (Instruction ret in constructor.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList())
-            {
-                // Reuse the 'ret' instruction object as the first new instruction, so branches and
-                // exception-handler boundaries that point at it now run the registration first.
-                ret.OpCode = OpCodes.Ldarg_0;
-                ret.Operand = null;
-                Instruction call = il.Create(OpCodes.Call, target);
-                il.InsertAfter(ret, call);
-                il.InsertAfter(call, il.Create(OpCodes.Ret));
-            }
-        }
-    }
-
-    /// <summary>
-    /// <c>with</c> copies a record with its copy constructor, field by field, so the copy would share its embedded bases
-    /// with the original. The generated <c>__CopyBases(original)</c> gives it its own. In a copy constructor of the
-    /// compiler this comes last, over the fields it copied. In one written by hand it comes right after the base
-    /// class's, so that the rest of the constructor can still change the bases. Returns that constructor: the copied
-    /// bases are linked to the new object by <c>__CopyBases</c>, and one that stays shared keeps its owner.
-    /// </summary>
-    private static MethodDefinition? CopyBasesInCopyConstructor(TypeDefinition type)
-    {
-        MethodDefinition? copy = type.Methods.FirstOrDefault(m => m.Name == "__CopyBases" && !m.IsStatic && m.Parameters.Count == 1);
-        MethodDefinition? constructor = copy is null || !type.Methods.Any(m => m.Name == "<Clone>$")
-            ? null
-            : type.Methods.FirstOrDefault(m => m.IsConstructor && !m.IsStatic && m.HasBody
-                && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.FullName == copy.Parameters[0].ParameterType.FullName);
-        if (constructor is null)
-        {
-            return null;
-        }
-
-        ILProcessor il = constructor.Body.GetILProcessor();
-        bool synthesized = constructor.CustomAttributes.Any(a => a.AttributeType.FullName == "System.Runtime.CompilerServices.CompilerGeneratedAttribute");
-        Instruction? baseCall = constructor.Body.Instructions.FirstOrDefault(i =>
-            i.OpCode == OpCodes.Call && i.Operand is MethodReference { Name: ".ctor" } called && called.DeclaringType.FullName == type.BaseType.FullName);
-        Instruction? at = synthesized ? constructor.Body.Instructions.LastOrDefault(i => i.OpCode == OpCodes.Ret)?.Previous : baseCall;
-        if (at is null)
-        {
-            return null;
-        }
-
-        Instruction call = il.Create(OpCodes.Call, InsideItsType(copy!));
-        il.InsertAfter(at, call);
-        il.InsertAfter(at, il.Create(OpCodes.Ldarg_1));
-        il.InsertAfter(at, il.Create(OpCodes.Ldarg_0));
-        return constructor;
-    }
-
-    /// <summary>The method as code in the same type calls it: <c>Type&lt;T0, T1, …&gt;::Method</c> in a generic type.</summary>
-    private static MethodReference InsideItsType(MethodDefinition method)
-    {
-        TypeDefinition type = method.DeclaringType;
-        if (!type.HasGenericParameters)
-        {
-            return method;
-        }
-
-        var self = new GenericInstanceType(type);
-        foreach (GenericParameter parameter in type.GenericParameters)
-        {
-            self.GenericArguments.Add(parameter);
-        }
-
-        var reference = new MethodReference(method.Name, method.ReturnType, self) { HasThis = true };
-        foreach (ParameterDefinition parameter in method.Parameters)
-        {
-            reference.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
-        }
-
-        return reference;
-    }
-
-    private static OpCode LongBranch(Code code) => code switch
-    {
-        Code.Br_S => OpCodes.Br,
-        Code.Brfalse_S => OpCodes.Brfalse,
-        Code.Brtrue_S => OpCodes.Brtrue,
-        Code.Beq_S => OpCodes.Beq,
-        Code.Bge_S => OpCodes.Bge,
-        Code.Bgt_S => OpCodes.Bgt,
-        Code.Ble_S => OpCodes.Ble,
-        Code.Blt_S => OpCodes.Blt,
-        Code.Bne_Un_S => OpCodes.Bne_Un,
-        Code.Bge_Un_S => OpCodes.Bge_Un,
-        Code.Bgt_Un_S => OpCodes.Bgt_Un,
-        Code.Ble_Un_S => OpCodes.Ble_Un,
-        Code.Blt_Un_S => OpCodes.Blt_Un,
-        Code.Leave_S => OpCodes.Leave,
-        _ => throw new ArgumentOutOfRangeException(nameof(code), code, "not a short branch"),
-    };
-
     private static bool EnsureValueTypeKnown(TypeReference type)
     {
         switch (type)
@@ -450,17 +330,7 @@ public static class IlWeaver
             return true; // primitives, string, object: Cecil already encodes these correctly
         }
 
-        TypeDefinition? definition;
-        try
-        {
-            definition = type.Resolve();
-        }
-        catch (AssemblyResolutionException)
-        {
-            definition = null;
-        }
-
-        if (definition is null)
+        if (type.TryResolve() is not { } definition)
         {
             return false;
         }
@@ -471,153 +341,4 @@ public static class IlWeaver
 
     private static bool CanBeGenericArgument(TypeReference type) =>
         type is not (PointerType or FunctionPointerType or ByReferenceType or PinnedType);
-
-    /// <summary>References to the generic helpers on <c>MultipleInheritance.InheritanceRuntime</c>.</summary>
-    private sealed class RuntimeHelpers
-    {
-        public RuntimeHelpers(ModuleDefinition module, string runtimePath)
-        {
-            System.Reflection.AssemblyName runtimeName = System.Reflection.AssemblyName.GetAssemblyName(runtimePath);
-            AssemblyNameReference? scope = module.AssemblyReferences.FirstOrDefault(r => r.Name == runtimeName.Name);
-            if (scope is null)
-            {
-                // The compiler drops unused references; add it back so objects from other assemblies work too.
-                scope = AssemblyNameReference.Parse(runtimeName.FullName);
-                module.AssemblyReferences.Add(scope);
-            }
-
-            var runtimeType = new TypeReference(RuntimeNamespace, RuntimeTypeName, module, scope);
-            TypeReference obj = module.TypeSystem.Object;
-            _module = module;
-            _runtimeType = runtimeType;
-            _expressionsType = new TypeReference(RuntimeNamespace, ExpressionsTypeName, module, scope);
-            _memberwiseClone = new MethodReference("MemberwiseClone", obj, runtimeType) { HasThis = false };
-            _memberwiseClone.Parameters.Add(new ParameterDefinition(obj));
-
-            IsInst = Create(module, runtimeType, "IsInst", _ => obj);
-            CastClass = Create(module, runtimeType, "CastClass", _ => obj);
-            UnboxAny = Create(module, runtimeType, "UnboxAny", t => t);
-            Unbox = Create(module, runtimeType, "Unbox", t => new ByReferenceType(t));
-        }
-
-        private readonly ModuleDefinition _module;
-        private readonly TypeReference _runtimeType;
-        private readonly TypeReference _expressionsType;
-        private readonly MethodReference _memberwiseClone;
-        private readonly Dictionary<string, MethodReference> _sequenceHelpers = [with(StringComparer.Ordinal)];
-
-        /// <summary>The runtime's version of a .NET method that tests or copies objects itself; null for any other method.</summary>
-        public MethodReference? Replacement(MethodReference called)
-        {
-            if (called.Name is "Compile" or "AsQueryable" or "Convert" or "ConvertChecked")
-            {
-                return ExpressionReplacement(called);
-            }
-
-            if (called is { Name: "MemberwiseClone", HasParameters: false } && called.DeclaringType.FullName == "System.Object")
-            {
-                return _memberwiseClone;
-            }
-
-            if (called is not GenericInstanceMethod { GenericArguments: [var argument], ElementMethod: { Parameters: [var parameter], ReturnType: GenericInstanceType returned } } instance
-                || instance.Name is not ("OfType" or "Cast")
-                || instance.DeclaringType.FullName != "System.Linq.Enumerable")
-            {
-                return null;
-            }
-
-            if (!_sequenceHelpers.TryGetValue(instance.Name, out MethodReference? helper))
-            {
-                helper = new MethodReference(instance.Name, _module.TypeSystem.Void, _runtimeType) { HasThis = false };
-                var t = new GenericParameter("T", helper);
-                helper.GenericParameters.Add(t);
-                helper.ReturnType = new GenericInstanceType(returned.ElementType) { GenericArguments = { t } };
-                helper.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
-                _sequenceHelpers.Add(instance.Name, helper);
-            }
-
-            return new GenericInstanceMethod(helper) { GenericArguments = { argument } };
-        }
-
-        /// <summary><c>expression.Compile()</c>, <c>list.AsQueryable()</c>, and what makes a cast of an expression tree.</summary>
-        private MethodReference? ExpressionReplacement(MethodReference called)
-        {
-            TypeReference declaring = called.DeclaringType.GetElementType();
-            if (called.Name == "Compile" && called.HasThis && declaring.FullName == "System.Linq.Expressions.LambdaExpression" && HasKnownParameters())
-            {
-                var helper = new MethodReference(called.Name, called.ReturnType, _expressionsType) { HasThis = false };
-                helper.Parameters.Add(new ParameterDefinition(declaring));
-                AddParameters(helper);
-                return helper;
-            }
-
-            if (called.Name == "Compile" && called.HasThis && called.DeclaringType is GenericInstanceType { GenericArguments: [var type] }
-                && declaring.FullName == "System.Linq.Expressions.Expression`1" && HasKnownParameters())
-            {
-                return Generic(type, (helper, t) =>
-                {
-                    helper.ReturnType = t;
-                    helper.Parameters.Add(new ParameterDefinition(new GenericInstanceType(declaring) { GenericArguments = { t } }));
-                    AddParameters(helper);
-                });
-            }
-
-            if (called is GenericInstanceMethod { GenericArguments: [var element], ElementMethod: { Parameters: [{ ParameterType: GenericInstanceType source }], ReturnType: GenericInstanceType returned } }
-                && called.Name == "AsQueryable" && declaring.FullName == "System.Linq.Queryable")
-            {
-                return Generic(element, (helper, t) =>
-                {
-                    helper.ReturnType = new GenericInstanceType(returned.ElementType) { GenericArguments = { t } };
-                    helper.Parameters.Add(new ParameterDefinition(new GenericInstanceType(source.ElementType) { GenericArguments = { t } }));
-                });
-            }
-
-            if (called is { Name: "Convert" or "ConvertChecked", HasThis: false, Parameters.Count: 2 } && declaring.FullName == "System.Linq.Expressions.Expression")
-            {
-                var helper = new MethodReference(called.Name, called.ReturnType, _expressionsType) { HasThis = false };
-                AddParameters(helper);
-                return helper;
-            }
-
-            return null;
-
-            // Compile() and Compile(bool preferInterpretation).
-            bool HasKnownParameters() => called.Parameters.Count == 0 || called.Parameters is [{ ParameterType.MetadataType: MetadataType.Boolean }];
-
-            void AddParameters(MethodReference helper)
-            {
-                foreach (ParameterDefinition parameter in called.Parameters)
-                {
-                    helper.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
-                }
-            }
-
-            GenericInstanceMethod Generic(TypeReference argument, Action<MethodReference, GenericParameter> complete)
-            {
-                var helper = new MethodReference(called.Name, _module.TypeSystem.Void, _expressionsType) { HasThis = false };
-                var t = new GenericParameter("T", helper);
-                helper.GenericParameters.Add(t);
-                complete(helper, t);
-                return new GenericInstanceMethod(helper) { GenericArguments = { argument } };
-            }
-        }
-
-        public MethodReference IsInst { get; }
-
-        public MethodReference CastClass { get; }
-
-        public MethodReference UnboxAny { get; }
-
-        public MethodReference Unbox { get; }
-
-        private static MethodReference Create(ModuleDefinition module, TypeReference declaringType, string name, Func<GenericParameter, TypeReference> returnType)
-        {
-            var method = new MethodReference(name, module.TypeSystem.Void, declaringType) { HasThis = false };
-            var t = new GenericParameter("T", method);
-            method.GenericParameters.Add(t);
-            method.ReturnType = returnType(t);
-            method.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
-            return method;
-        }
-    }
 }

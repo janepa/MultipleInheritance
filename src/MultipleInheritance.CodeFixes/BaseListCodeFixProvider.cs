@@ -21,8 +21,6 @@ namespace MultipleInheritance.CodeFixes;
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(BaseListCodeFixProvider)), Shared]
 public sealed class BaseListCodeFixProvider : CodeFixProvider
 {
-    private const string InheritsAttributeMetadataName = "MultipleInheritance.InheritsAttribute`1";
-
     public override ImmutableArray<string> FixableDiagnosticIds { get; } = ["CS1721", "CS0527", "CS0509"];
 
     public override FixAllProvider? GetFixAllProvider() => null; // one fix moves every embedded base of the declaration
@@ -30,9 +28,7 @@ public sealed class BaseListCodeFixProvider : CodeFixProvider
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
         CancellationToken ct = context.CancellationToken;
-        SyntaxNode? root = await context.Document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
-        SemanticModel? model = await context.Document.GetSemanticModelAsync(ct).ConfigureAwait(false);
-        if (root is null || model?.Compilation.GetTypeByMetadataName(InheritsAttributeMetadataName) is null)
+        if (await CodeFixSupport.LoadAsync(context).ConfigureAwait(false) is not var (root, model))
         {
             return;
         }
@@ -71,9 +67,7 @@ public sealed class BaseListCodeFixProvider : CodeFixProvider
         {
             if (model.GetTypeInfo(entry.Type, ct).Type is INamedTypeSymbol type
                 && !type.IsSameAs(target.BaseType)
-                && !type.IsSameAs(target)
-                && type.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum)
-                && (type is { TypeKind: TypeKind.Class, IsSealed: false, IsStatic: false } || type is { TypeKind: TypeKind.Struct, IsRefLikeType: false }))
+                && type.IsEmbeddableIn(target))
             {
                 entries.Add(entry);
             }

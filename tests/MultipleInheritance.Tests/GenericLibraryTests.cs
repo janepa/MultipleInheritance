@@ -1,13 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.IO;
 using System.Linq;
-using System.Reflection;
-using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Emit;
 using MultipleInheritance.SourceGenerator;
 using MultipleInheritance.Weaver;
 using Xunit;
@@ -93,9 +88,9 @@ public sealed class GenericLibraryTests : IDisposable
 
         """;
 
-    private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("mi-generic-library");
+    private readonly WovenAssemblies _assemblies = new();
 
-    public void Dispose() => _folder.Delete(recursive: true);
+    public void Dispose() => _assemblies.Dispose();
 
     // lang=c#-test
     [Theory]
@@ -149,19 +144,19 @@ public sealed class GenericLibraryTests : IDisposable
     [Fact]
     public void ALibraryBuiltWithoutThePackage_KeepsItsConstraints()
     {
-        string library = Build("Library", """
+        string library = _assemblies.Build("Library", """
             public class Boat { }
 
             public static class Tools { public static void Moor<T>(T boat) where T : Boat { } }
             """, withPackage: false);
 
-        Diagnostic error = Assert.Throws<CompilationException>(() => Build("Program", """
+        Diagnostic error = Assert.Throws<CompilationException>(() => _assemblies.Build("Program", """
             public class Car { }
 
             public partial class AmphibiousCar : Car, Boat { }
 
             public static class Program { public static void Main() => Tools.Moor(new AmphibiousCar()); }
-            """, withPackage: true, library)).Error;
+            """, library)).Error;
 
         Assert.Equal("CS0311", error.Id);
     }
@@ -304,8 +299,8 @@ public sealed class GenericLibraryTests : IDisposable
     {
         Assert.Equal(expected, Run("using System.Linq;\n" + Program.Replace("%", $"return ({code}).ToString();") + Tools));
 
-        Assert.Equal(warnings, _warnings.Count);
-        Assert.All(_warnings, w => Assert.Equal(
+        Assert.Equal(warnings, _assemblies.Warnings.Count);
+        Assert.All(_assemblies.Warnings, w => Assert.Equal(
             "'typeof(Pier<>)' isn't the definition of 'Pier<AmphibiousCar>': .NET doesn't allow that type, so at run time it's made from a hidden copy of 'Pier'", w.Message));
     }
 
@@ -336,7 +331,7 @@ public sealed class GenericLibraryTests : IDisposable
     [Fact]
     public void AHiddenCopyCanBeDebugged()
     {
-        string path = Build("Program", """
+        string path = _assemblies.Build("Program", """
             using System;
             using System.Threading.Tasks;
             using MultipleInheritance;
@@ -362,9 +357,9 @@ public sealed class GenericLibraryTests : IDisposable
                     catch (AggregateException e) { return e.InnerException!.StackTrace!; }
                 }
             }
-            """, withPackage: true);
+            """);
 
-        Assert.Matches(@"at Program\.Sink__Embedded\[T\]\(T boat\) in .*Program\.cs:line 17", Load(path));
+        Assert.Matches(@"at Program\.Sink__Embedded\[T\]\(T boat\) in .*Program\.cs:line 17", _assemblies.Run(path));
 
         using var module = Mono.Cecil.ModuleDefinition.ReadModule(path, new Mono.Cecil.ReaderParameters { ReadSymbols = true });
         Mono.Cecil.MethodDefinition copy = module.GetTypes().Single(t => t.Name.StartsWith("<Sink>") && t.Name.Contains("__Embedded")).Methods.Single(m => m.Name == "MoveNext");
@@ -374,74 +369,6 @@ public sealed class GenericLibraryTests : IDisposable
 
     // ------------------------------------------------------------------ building
 
-    private readonly List<WeavingProblem> _warnings = [];
-
     private string Run([StringSyntax(Language.CSharp)] string program, bool withPackage = true) =>
-        Load(Build("Program", program, withPackage, Build("Library", Library, withPackage: true)));
-
-    private string Load(string path)
-    {
-        var context = new AssemblyLoadContext("generic library", isCollectible: true);
-        context.Resolving += (c, name) => name.Name == "Library" ? c.LoadFromStream(new MemoryStream(File.ReadAllBytes(Path.Combine(_folder.FullName, "Library.dll")))) : null;
-        try
-        {
-            using var pdb = new MemoryStream(File.ReadAllBytes(Path.ChangeExtension(path, ".pdb")));
-            Type program = context.LoadFromStream(new MemoryStream(File.ReadAllBytes(path)), pdb).GetType("Program")!;
-            return (string)program.GetMethod("Main")!.Invoke(null, BindingFlags.DoNotWrapExceptions, null, null, null)!;
-        }
-        finally
-        {
-            context.Unload();
-        }
-    }
-
-    /// <summary>Compiles against the reference assembly of the library, and weaves with the real one next to it.</summary>
-    private string Build(string name, [StringSyntax(Language.CSharp)] string code, bool withPackage, string? library = null)
-    {
-        CompilerExtension.CompilerExtension.Apply();
-        var options = new CSharpParseOptions(LanguageVersion.Latest, preprocessorSymbols: withPackage ? [CompilerExtension.CompilerExtension.GenericsSymbol] : []);
-        // As the package's targets add it.
-        string mark = $"[assembly: System.Reflection.AssemblyMetadata(\"{CompilerExtension.CompilerExtension.GenericsMetadataKey}\", \"true\")]";
-        Compilation compilation = CSharpCompilation.Create(
-            name,
-            [
-                CSharpSyntaxTree.ParseText(code, options, path: name + ".cs", encoding: System.Text.Encoding.UTF8, cancellationToken: TestContext.Current.CancellationToken),
-                CSharpSyntaxTree.ParseText(withPackage ? mark : "", options, cancellationToken: TestContext.Current.CancellationToken),
-            ],
-            library is null ? GeneratorTests.References.Value : GeneratorTests.References.Value.Append(MetadataReference.CreateFromFile(library + ".ref")),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
-        if (withPackage)
-        {
-            CSharpGeneratorDriver.Create([new InheritsGenerator().AsSourceGenerator()], parseOptions: options)
-                .RunGeneratorsAndUpdateCompilation(compilation, out compilation, out _, TestContext.Current.CancellationToken);
-        }
-
-        string path = Path.Combine(_folder.FullName, name + ".dll");
-        string pdb = Path.ChangeExtension(path, ".pdb");
-        using (FileStream assembly = File.Create(path), symbols = File.Create(pdb), reference = File.Create(path + ".ref"))
-        {
-            EmitResult result = compilation.Emit(
-                assembly,
-                symbols,
-                metadataPEStream: reference,
-                options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb, pdbFilePath: pdb, includePrivateMembers: false),
-                cancellationToken: TestContext.Current.CancellationToken);
-            if (!result.Success)
-            {
-                throw new CompilationException(result.Diagnostics.First(d => d.Severity == DiagnosticSeverity.Error));
-            }
-        }
-
-        if (withPackage)
-        {
-            _warnings.AddRange(IlWeaver.Weave(path, typeof(InheritanceRuntime).Assembly.Location, GeneratorTests.References.Value.Select(r => r.Display!), null).Warnings);
-        }
-
-        return path;
-    }
-
-    private sealed class CompilationException(Diagnostic error) : Exception(error.ToString())
-    {
-        public Diagnostic Error { get; } = error;
-    }
+        _assemblies.Run(_assemblies.Build("Program", program, _assemblies.Build("Library", Library), withPackage));
 }

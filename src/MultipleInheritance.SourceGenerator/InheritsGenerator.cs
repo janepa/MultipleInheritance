@@ -12,12 +12,11 @@ namespace MultipleInheritance.SourceGenerator;
 [Generator(LanguageNames.CSharp)]
 public sealed class InheritsGenerator : IIncrementalGenerator
 {
-    internal const string InheritsAttributeMetadataName = "MultipleInheritance.InheritsAttribute`1";
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         IncrementalValuesProvider<GenerationResult> results = context.SyntaxProvider.ForAttributeWithMetadataName(
-            InheritsAttributeMetadataName,
+            SharedNames.InheritsAttribute,
             static (node, _) => node is TypeDeclarationSyntax,
             static (ctx, ct) => TypeEmitter.Generate(ctx.TargetNode, ctx.SemanticModel, ct));
 

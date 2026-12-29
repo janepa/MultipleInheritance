@@ -52,7 +52,18 @@ internal static partial class TypeEmitter
         private IEnumerable<INamedTypeSymbol> InheritedBases(INamedTypeSymbol type) => type.SelfAndBaseTypes.SelectMany(EmbeddedBases);
 
         /// <summary>The same for the type alone, without its real base classes.</summary>
-        private IEnumerable<INamedTypeSymbol> EmbeddedBases(INamedTypeSymbol type)
+        private List<INamedTypeSymbol> EmbeddedBases(INamedTypeSymbol type)
+        {
+            if (!_embeddedBases.TryGetValue(type, out List<INamedTypeSymbol>? bases))
+            {
+                bases = [.. FindEmbeddedBases(type)];
+                _embeddedBases.Add(type, bases);
+            }
+
+            return bases;
+        }
+
+        private IEnumerable<INamedTypeSymbol> FindEmbeddedBases(INamedTypeSymbol type)
         {
             foreach (INamedTypeSymbol baseType in DeclaredBases.Of(type).Where(b => b.TypeKind is TypeKind.Class or TypeKind.Struct))
             {
@@ -69,14 +80,6 @@ internal static partial class TypeEmitter
         }
 
         /// <summary>
-        /// Makes the target a C# 15 union whose case types are its bases. Union pattern matching then
-        /// accepts <c>x is Boat or Engine</c> on the target itself (in the IDE as well) and asks
-        /// <c>TryGetValue</c> for the embedded base. <c>Value</c> is the object itself, so tests for
-        /// anything else (ancestors of the bases, interfaces) run on it and see the bases through the
-        /// IL weaver. The Create factories are what the language uses to tell the case types; except
-        /// for the identity one they are obsolete-as-error, because a base is not a derived instance.
-        /// </summary>
-        /// <summary>
         /// Whether a base class also has a nested IUnionMembers (<c>class AmphibiousTank : AmphibiousCar, Turret</c>):
         /// one compiled elsewhere shows it; one of this compilation will get it from its own generated part.
         /// </summary>
@@ -85,13 +88,21 @@ internal static partial class TypeEmitter
                 type.GetTypeMembers("IUnionMembers").Any()
                 || (type.ContainingAssembly.IsSameAs(_compilation.Assembly) && InheritedBases(type).Any()));
 
+        /// <summary>
+        /// Makes the target a C# 15 union whose case types are its bases. Union pattern matching then
+        /// accepts <c>x is Boat or Engine</c> on the target itself (in the IDE as well) and asks
+        /// <c>TryGetValue</c> for the embedded base. <c>Value</c> is the object itself, so tests for
+        /// anything else (ancestors of the bases, interfaces) run on it and see the bases through the
+        /// IL weaver. The Create factories are what the language uses to tell the case types; except
+        /// for the identity one they are obsolete-as-error, because a base is not a derived instance.
+        /// </summary>
         private void EmitUnionMembers(CodeWriter w, List<BaseInfo> bases, List<INamedTypeSymbol> cases)
         {
             string self = TargetSelfName;
             string readOnly = _targetIsStruct ? "readonly " : "";
 
             w.Line($"""/// <summary>Lets type patterns on <see cref="{Cref(_target)}"/> match its bases. Used by the compiler; not meant to be called.</summary>""");
-            w.Line("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
+            w.Line(EditorHidden);
             w.Line($"public {(HidesInheritedUnionMembers() ? "new " : "")}interface IUnionMembers");
             w.Open();
             w.Line($"static {self} Create({self} value) => value;");
@@ -127,7 +138,6 @@ internal static partial class TypeEmitter
             w.Line();
 
             // Compiler plumbing: kept out of the debugger's variable windows (Value is the object itself).
-            const string Hidden = "[global::System.Diagnostics.DebuggerBrowsable(global::System.Diagnostics.DebuggerBrowsableState.Never)]";
             w.Line(Hidden);
             w.Line($"{readOnly}object global::{UnionInterfaceName}.Value => this;");
             w.Line(Hidden);
@@ -175,13 +185,8 @@ internal static partial class TypeEmitter
             IEnumerable<INamedTypeSymbol> roots = bases.Select(b => b.Type).Concat(cases);
             foreach (INamedTypeSymbol root in roots)
             {
-                foreach (INamedTypeSymbol type in root.SelfAndBaseTypes)
+                foreach (INamedTypeSymbol type in root.SelfAndBaseTypes.ExceptRootTypes)
                 {
-                    if (type.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum)
-                    {
-                        break;
-                    }
-
                     if (!seen.Add(type))
                     {
                         continue;
@@ -304,15 +309,11 @@ internal static partial class TypeEmitter
             for (INamedTypeSymbol? current = type; current is { SpecialType: SpecialType.None }; current = current.BaseType)
             {
                 result.AddRange(UserConversions(current).Select(m => (current, m)));
-                if (current.ContainingAssembly.IsSameAs(_compilation.Assembly)
-                    && !_visiting.Contains(current.OriginalDefinition)
-                    && EmbeddedBases(current).Any())
+                List<BaseInfo> bases = BasesToAskFor(current);
+                if (bases.Count > 0)
                 {
-                    var nested = new Builder(current, _compilation, _inherits, _unions, _ct, _visiting);
-                    List<BaseInfo> bases = EmbeddedBases(current).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).Select((b, i) => new BaseInfo(b, i)).ToList();
                     var taken = new HashSet<string>(UserConversions(current).Select(m => m.ReturnType.ToDisplayString(KeyFormat)), StringComparer.Ordinal);
-                    result.AddRange(nested.ConversionsOfBases(bases, taken).Select(c => (c.Declaring, c.Symbol)));
-                    _visiting.Remove(current.OriginalDefinition);
+                    result.AddRange(AskFor(current, nested => nested.ConversionsOfBases(bases, taken)).Select(c => (c.Declaring, c.Symbol)));
                 }
             }
 
@@ -321,5 +322,11 @@ internal static partial class TypeEmitter
 
         private static IEnumerable<IMethodSymbol> UserConversions(INamedTypeSymbol type) =>
             type.GetMembers().OfType<IMethodSymbol>().Where(m => m.MethodKind == MethodKind.Conversion);
+
+        private static bool IsSwitchGoverningCandidate(ITypeSymbol type) =>
+            type.TypeKind == TypeKind.Enum
+            || type.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16
+                or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
+                or SpecialType.System_Char or SpecialType.System_Boolean;
     }
 }

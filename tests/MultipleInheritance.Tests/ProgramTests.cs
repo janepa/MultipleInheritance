@@ -84,8 +84,7 @@ public abstract class ProgramTests
     {
         foreach (RewrittenDocument document in SourceRewriter.Rewrite(compilation, TestContext.Current.CancellationToken))
         {
-            string text = document.Header + $"#line 1 \"{document.Original.FilePath}\"\n" + document.Text;
-            compilation = compilation.ReplaceSyntaxTree(document.Original, Parse(text, document.Original.FilePath + ".rewritten.cs"));
+            compilation = compilation.ReplaceSyntaxTree(document.Original, Parse(document.ToSource(), document.Original.FilePath + ".rewritten.cs"));
         }
 
         return compilation;
@@ -135,7 +134,7 @@ public abstract class ProgramTests
         return new LiveDiagnosticsAnalyzer();
     }
 
-    /// <summary>Weaves the assembly (unless it has no several bases), runs its <c>Main</c> and returns what <paramref name="read"/> finds in it.</summary>
+    /// <summary>Weaves the assembly if asked to, runs its <c>Main</c> and returns what <paramref name="read"/> finds in it.</summary>
     private protected static async Task<T> Run<T>(Compilation compilation, bool weave, Func<Assembly, T> read)
     {
         DirectoryInfo folder = Directory.CreateTempSubdirectory("mi-program");

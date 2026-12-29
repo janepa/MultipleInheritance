@@ -41,6 +41,7 @@ internal static class EnginePatches
 {
     private const string HarmonyId = "MultipleInheritance.Rider";
     private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+    private const BindingFlags DeclaredStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
 
     private static readonly ILogger Logger = JetBrains.Util.Logging.Logger.GetLogger(typeof(EnginePatches));
     private static readonly Lock Lock = new();
@@ -76,85 +77,79 @@ internal static class EnginePatches
         }
     }
 
-    /// <summary>Returns the name of a method that wasn't found, in which case nothing is patched.</summary>
+    /// <summary>Returns the name of a member that wasn't found, in which case nothing is patched.</summary>
     private static string? ApplyAll(Harmony harmony)
     {
         Assembly csharp = typeof(IClassDeclaration).Assembly;
-
-        // CSharpClassLikeTypePart<TDeclaration>.GetSuperTypes, which types get their base types from, only calls this.
-        MethodInfo? superTypes = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.Tree.ClassLikeDeclarationBase")
-            ?.GetMethod("get_SuperTypes", Declared, Type.EmptyTypes);
-        MethodInfo? classBase = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.Cache2.ClassPart")?.GetMethod("GetBaseClassType", Declared, Type.EmptyTypes);
-        MethodInfo? recordBase = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.Cache2.RecordPart")?.GetMethod("GetBaseClassType", Declared, Type.EmptyTypes);
-        MethodInfo? qualifier = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.Tree.ReferenceExpressionReference")
-            ?.GetMethod("GetQualifierWithTypeElement", Declared, [typeof(IResolveContext)]);
-        MethodInfo? completion = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.Tree.ReferenceExpressionReference")
-            ?.GetMethod("GetCompletionSymbolTable", Declared, Type.EmptyTypes);
-        MethodInfo? indexerQualifier = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.Tree.ElementAccessExpression+ElementAccessExpressionReference")
-            ?.GetMethod("GetQualifierType", Declared, [typeof(IResolveContext)]);
-        Type? conversions = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.CSharpTypeConversionRule");
-        MethodInfo? cast = conversions?.GetMethod("ClassifyExplicitBuiltInOnlyConversion", Declared, [typeof(IType), typeof(IType), typeof(bool), typeof(bool)]);
-        MethodInfo? unionConversion = conversions?.GetMethod("AnalyzeImplicitUnionConversions", Declared, [typeof(IExpressionType), typeof(IType), typeof(IType)]);
-        MethodInfo? receiver = conversions?.GetMethod("ClassifyImplicitExtensionMethodThisArgumentConversion", Declared, [typeof(IExpressionType), typeof(IType), typeof(bool)]);
-        MethodInfo? receiverTypes = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.Resolve.ExtensionMethods.CSharpExtensionMembersRequest")
-            ?.GetMethod("CollectPossibleReceiverTypes", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static, [typeof(IType), typeof(IPsiModule), typeof(HashSet<IType>)]);
-        MethodInfo? referenceEquality = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.ReferenceEqualityOperator")
-            ?.GetMethod("IsApplicable", Declared, [typeof(ISubstitution), typeof(IList<IExpressionType>), typeof(IPsiModule)]);
-        MethodInfo? view = conversions?.GetMethod("ImplicitReferenceConversionExistImpl", Declared, [typeof(IType), typeof(IType)]);
-        Type? inferenceState = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Resolve.OverloadResolution.OverloadResolutionEngine+TypeInferenceState");
-        MethodInfo? inference = inferenceState?.GetMethod("LowerBoundInference", Declared, [typeof(IExpressionType), typeof(IType), typeof(bool)]);
-        Type? constraints = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.CSharpTypeConstraintsVerifier");
-        MethodInfo? typeArgument = constraints?.GetMethod("ValidateTypeArgument", Declared, [typeof(ITypeParameter), typeof(ISubstitution), typeof(IType), typeof(bool), typeof(bool)]);
-        MethodInfo? constraint = constraints?.GetMethod("SatisfiesSuperTypeConstraint", Declared, [typeof(IType), typeof(IType), typeof(bool)]);
-        Type? methodNames = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.Types.CSharpMethodGroupTypeUtil");
-        MethodInfo? methodNameParameters = methodNames?.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
-            .SingleOrDefault(m => m.Name == "CheckArgumentTypes" && new[] { "targetFunction", "targetSubstitution", "sourceFunction", "sourceSubstitution", "context" }.All(p => m.GetParameters().Any(q => q.Name == p)));
-        MethodInfo? methodNameReturn = methodNames?.GetMethod("CheckReturnType", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
-            [typeof(IType), typeof(bool), typeof(IParametersOwner), typeof(ISubstitution), typeof(IPsiModule)]);
-        _inferenceModule = inferenceState?.GetField("myModule", Declared);
-        _constraintModule = constraints?.GetProperty("PsiModule", Declared);
-        if (_inferenceModule is null || _constraintModule is null)
+        if (FindMembers(csharp) is { } missing)
         {
-            return "TypeInferenceState.myModule or CSharpTypeConstraintsVerifier.PsiModule";
+            return missing;
         }
 
-        _conversionModule = conversions?.GetField("myModule", Declared);
-        if (_conversionModule is null || Known("ExplicitReference") is not { } explicitReference || Known("ImplicitReference") is not { } implicitReference)
-        {
-            return "CSharpTypeConversionRule.myModule or reference conversion";
-        }
-
-        _explicitReference = explicitReference;
-        _implicitReference = implicitReference;
-
-        MethodInfo? inheritedTypeParameter = csharp.GetType("JetBrains.ReSharper.Psi.CSharp.Impl.DeclaredElement.CSharpTypeParameterOfMethod")
-            ?.GetMethod("FindInheritedTypeParameter", Declared, Type.EmptyTypes);
-        MethodInfo? consume = typeof(DefaultHighlightingConsumer).GetMethod("ConsumeHighlighting", Declared, [typeof(HighlightingInfo)]);
+        const string conversions = "Impl.CSharpTypeConversionRule";
+        MethodInfo? completion = Find("Impl.Tree.ReferenceExpressionReference", "GetCompletionSymbolTable");
+        MethodInfo? typeArgument = Find("CSharpTypeConstraintsVerifier", "ValidateTypeArgument", typeof(ITypeParameter), typeof(ISubstitution), typeof(IType), typeof(bool), typeof(bool));
+        string[] parameterNames = ["targetFunction", "targetSubstitution", "sourceFunction", "sourceSubstitution", "context"];
+        MethodInfo? methodNameParameters = EngineType(csharp, "Impl.Types.CSharpMethodGroupTypeUtil")?.GetMethods(DeclaredStatic)
+            .SingleOrDefault(m => m.Name == "CheckArgumentTypes" && parameterNames.All(p => m.GetParameters().Any(q => q.Name == p)));
 
         (string Name, MethodInfo? Method, Type Returns, string Patch)[] plan =
         [
-            ("ClassLikeDeclarationBase.SuperTypes", superTypes, typeof(IEnumerable<IDeclaredType>), nameof(SuperTypesPostfix)),
-            ("ClassPart.GetBaseClassType", classBase, typeof(IDeclaredType), nameof(BaseClassPostfix)),
-            ("RecordPart.GetBaseClassType", recordBase, typeof(IDeclaredType), nameof(BaseClassPostfix)),
-            ("ReferenceExpressionReference.GetQualifierWithTypeElement", qualifier, typeof(IQualifierWithTypeElement), nameof(QualifierPostfix)),
+            // CSharpClassLikeTypePart<TDeclaration>.GetSuperTypes, which types get their base types from, only calls this.
+            ("ClassLikeDeclarationBase.SuperTypes",
+                Find("Impl.Tree.ClassLikeDeclarationBase", "get_SuperTypes"),
+                typeof(IEnumerable<IDeclaredType>), nameof(SuperTypesPostfix)),
+            ("ClassPart.GetBaseClassType",
+                Find("Impl.Cache2.ClassPart", "GetBaseClassType"),
+                typeof(IDeclaredType), nameof(BaseClassPostfix)),
+            ("RecordPart.GetBaseClassType",
+                Find("Impl.Cache2.RecordPart", "GetBaseClassType"),
+                typeof(IDeclaredType), nameof(BaseClassPostfix)),
+            ("ReferenceExpressionReference.GetQualifierWithTypeElement",
+                Find("Impl.Tree.ReferenceExpressionReference", "GetQualifierWithTypeElement", typeof(IResolveContext)),
+                typeof(IQualifierWithTypeElement), nameof(QualifierPostfix)),
             ("ReferenceExpressionReference.GetCompletionSymbolTable", completion, typeof(ISymbolTable), nameof(CompletionPrefix)),
             ("ReferenceExpressionReference.GetCompletionSymbolTable", completion, typeof(ISymbolTable), nameof(CompletionPostfix)),
             ("ReferenceExpressionReference.GetCompletionSymbolTable", completion, typeof(ISymbolTable), nameof(CompletionFinalizer)),
-            ("ElementAccessExpressionReference.GetQualifierType", indexerQualifier, typeof(IType), nameof(IndexerQualifierPostfix)),
-            ("CSharpTypeConversionRule.ClassifyExplicitBuiltInOnlyConversion", cast, typeof(Conversion), nameof(CastPostfix)),
-            ("CSharpTypeConversionRule.AnalyzeImplicitUnionConversions", unionConversion, typeof(Conversion), nameof(UnionConversionPostfix)),
-            ("CSharpTypeConversionRule.ClassifyImplicitExtensionMethodThisArgumentConversion", receiver, typeof(Conversion), nameof(ReceiverPostfix)),
-            ("CSharpTypeConversionRule.ImplicitReferenceConversionExistImpl", view, typeof(bool), nameof(ViewPostfix)),
-            ("TypeInferenceState.LowerBoundInference", inference, typeof(bool), nameof(InferencePostfix)),
+            ("ElementAccessExpressionReference.GetQualifierType",
+                Find("Impl.Tree.ElementAccessExpression+ElementAccessExpressionReference", "GetQualifierType", typeof(IResolveContext)),
+                typeof(IType), nameof(IndexerQualifierPostfix)),
+            ("CSharpTypeConversionRule.ClassifyExplicitBuiltInOnlyConversion",
+                Find(conversions, "ClassifyExplicitBuiltInOnlyConversion", typeof(IType), typeof(IType), typeof(bool), typeof(bool)),
+                typeof(Conversion), nameof(CastPostfix)),
+            ("CSharpTypeConversionRule.AnalyzeImplicitUnionConversions",
+                Find(conversions, "AnalyzeImplicitUnionConversions", typeof(IExpressionType), typeof(IType), typeof(IType)),
+                typeof(Conversion), nameof(UnionConversionPostfix)),
+            ("CSharpTypeConversionRule.ClassifyImplicitExtensionMethodThisArgumentConversion",
+                Find(conversions, "ClassifyImplicitExtensionMethodThisArgumentConversion", typeof(IExpressionType), typeof(IType), typeof(bool)),
+                typeof(Conversion), nameof(ReceiverPostfix)),
+            ("CSharpTypeConversionRule.ImplicitReferenceConversionExistImpl",
+                Find(conversions, "ImplicitReferenceConversionExistImpl", typeof(IType), typeof(IType)),
+                typeof(bool), nameof(ViewPostfix)),
+            ("TypeInferenceState.LowerBoundInference",
+                Find("Resolve.OverloadResolution.OverloadResolutionEngine+TypeInferenceState", "LowerBoundInference", typeof(IExpressionType), typeof(IType), typeof(bool)),
+                typeof(bool), nameof(InferencePostfix)),
             ("CSharpTypeConstraintsVerifier.ValidateTypeArgument", typeArgument, typeof(TypeArgumentValidationResult), nameof(TypeArgumentPrefix)),
             ("CSharpTypeConstraintsVerifier.ValidateTypeArgument", typeArgument, typeof(TypeArgumentValidationResult), nameof(TypeArgumentPostfix)),
-            ("CSharpTypeConstraintsVerifier.SatisfiesSuperTypeConstraint", constraint, typeof(bool), nameof(ConstraintPostfix)),
+            ("CSharpTypeConstraintsVerifier.SatisfiesSuperTypeConstraint",
+                Find("CSharpTypeConstraintsVerifier", "SatisfiesSuperTypeConstraint", typeof(IType), typeof(IType), typeof(bool)),
+                typeof(bool), nameof(ConstraintPostfix)),
             ("CSharpMethodGroupTypeUtil.CheckArgumentTypes", methodNameParameters, typeof(bool), nameof(MethodNameParametersPostfix)),
-            ("CSharpMethodGroupTypeUtil.CheckReturnType", methodNameReturn, typeof(bool), nameof(MethodNameReturnPostfix)),
-            ("CSharpExtensionMembersRequest.CollectPossibleReceiverTypes", receiverTypes, typeof(void), nameof(ReceiverTypesPostfix)),
-            ("ReferenceEqualityOperator.IsApplicable", referenceEquality, typeof(bool), nameof(ReferenceEqualityPostfix)),
-            ("CSharpTypeParameterOfMethod.FindInheritedTypeParameter", inheritedTypeParameter, typeof(DeclaredElementInstance<ITypeParameter>), nameof(InheritedTypeParameterPostfix)),
-            ("DefaultHighlightingConsumer.ConsumeHighlighting", consume, typeof(void), nameof(ConsumePrefix)),
+            ("CSharpMethodGroupTypeUtil.CheckReturnType",
+                FindStatic("Impl.Types.CSharpMethodGroupTypeUtil", "CheckReturnType", typeof(IType), typeof(bool), typeof(IParametersOwner), typeof(ISubstitution), typeof(IPsiModule)),
+                typeof(bool), nameof(MethodNameReturnPostfix)),
+            ("CSharpExtensionMembersRequest.CollectPossibleReceiverTypes",
+                FindStatic("Impl.Resolve.ExtensionMethods.CSharpExtensionMembersRequest", "CollectPossibleReceiverTypes", typeof(IType), typeof(IPsiModule), typeof(HashSet<IType>)),
+                typeof(void), nameof(ReceiverTypesPostfix)),
+            ("ReferenceEqualityOperator.IsApplicable",
+                Find("Impl.ReferenceEqualityOperator", "IsApplicable", typeof(ISubstitution), typeof(IList<IExpressionType>), typeof(IPsiModule)),
+                typeof(bool), nameof(ReferenceEqualityPostfix)),
+            ("CSharpTypeParameterOfMethod.FindInheritedTypeParameter",
+                Find("Impl.DeclaredElement.CSharpTypeParameterOfMethod", "FindInheritedTypeParameter"),
+                typeof(DeclaredElementInstance<ITypeParameter>), nameof(InheritedTypeParameterPostfix)),
+            ("DefaultHighlightingConsumer.ConsumeHighlighting",
+                typeof(DefaultHighlightingConsumer).GetMethod("ConsumeHighlighting", Declared, [typeof(HighlightingInfo)]),
+                typeof(void), nameof(ConsumePrefix)),
         ];
         foreach (var step in plan)
         {
@@ -176,10 +171,36 @@ internal static class EnginePatches
 
         return null;
 
-        static Conversion? Known(string name) =>
-            (typeof(Conversion).GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null)
-                ?? typeof(Conversion).GetProperty(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null)) as Conversion?;
+        MethodInfo? Find(string type, string method, params Type[] parameters) => EngineType(csharp, type)?.GetMethod(method, Declared, parameters);
+
+        MethodInfo? FindStatic(string type, string method, params Type[] parameters) => EngineType(csharp, type)?.GetMethod(method, DeclaredStatic, parameters);
     }
+
+    /// <summary>What the patches themselves read of the engine. Returns the name of what wasn't found.</summary>
+    private static string? FindMembers(Assembly csharp)
+    {
+        _inferenceModule = EngineType(csharp, "Resolve.OverloadResolution.OverloadResolutionEngine+TypeInferenceState")?.GetField("myModule", Declared);
+        _constraintModule = EngineType(csharp, "CSharpTypeConstraintsVerifier")?.GetProperty("PsiModule", Declared);
+        if (_inferenceModule is null || _constraintModule is null)
+        {
+            return "TypeInferenceState.myModule or CSharpTypeConstraintsVerifier.PsiModule";
+        }
+
+        _conversionModule = EngineType(csharp, "Impl.CSharpTypeConversionRule")?.GetField("myModule", Declared);
+        if (_conversionModule is null || Known("ExplicitReference") is not { } explicitReference || Known("ImplicitReference") is not { } implicitReference)
+        {
+            return "CSharpTypeConversionRule.myModule or reference conversion";
+        }
+
+        _explicitReference = explicitReference;
+        _implicitReference = implicitReference;
+        return null;
+
+        static Conversion? Known(string name) =>
+            (typeof(Conversion).GetField(name, DeclaredStatic)?.GetValue(null) ?? typeof(Conversion).GetProperty(name, DeclaredStatic)?.GetValue(null)) as Conversion?;
+    }
+
+    private static Type? EngineType(Assembly csharp, string name) => csharp.GetType("JetBrains.ReSharper.Psi.CSharp." + name);
 
     /// <summary>
     /// <c>class AmphibiousCar : Car, Boat, Engine</c>: the engine takes all three as base types and then finds no single

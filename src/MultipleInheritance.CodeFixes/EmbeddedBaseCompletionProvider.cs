@@ -11,7 +11,6 @@ using Microsoft.CodeAnalysis.Completion;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Options;
-using Microsoft.CodeAnalysis.Tags;
 using Microsoft.CodeAnalysis.Text;
 
 namespace MultipleInheritance.CodeFixes;
@@ -82,15 +81,14 @@ public sealed class EmbeddedBaseCompletionProvider : CompletionProvider
             return;
         }
 
-        foreach (IGrouping<string, Callable> group in CallableMembers(type, compilation, context.CancellationToken).GroupBy(c => c.Member.Name))
+        foreach (IGrouping<string, Overridable> group in CallableMembers(type, compilation, context.CancellationToken).GroupBy(c => c.Member.Name))
         {
-            Callable first = group.First();
             context.AddItem(CompletionItem.Create(
                 displayText: group.Key,
                 filterText: group.Key,
                 sortText: group.Key,
                 properties: ImmutableDictionary<string, string>.Empty.Add(NameKey, group.Key),
-                tags: [KindTag(first.Member), AccessTag(first.Member.DeclaredAccessibility)],
+                tags: group.First().CompletionTags,
                 inlineDescription: string.Join(", ", group.Select(c => c.Base.Name).Distinct())));
         }
     }
@@ -103,7 +101,7 @@ public sealed class EmbeddedBaseCompletionProvider : CompletionProvider
             return null;
         }
 
-        List<Callable> members = CallableMembers(type, compilation, cancellationToken).Where(c => c.Member.Name == name).ToList();
+        List<Overridable> members = CallableMembers(type, compilation, cancellationToken).Where(c => c.Member.Name == name).ToList();
         if (members.Count == 0)
         {
             return null;
@@ -151,20 +149,11 @@ public sealed class EmbeddedBaseCompletionProvider : CompletionProvider
         return (enclosing as INamedTypeSymbol ?? enclosing?.ContainingType) is { } type ? (type, model.Compilation) : null;
     }
 
-    private sealed class Callable(ISymbol member, INamedTypeSymbol baseType)
-    {
-        /// <summary>The embedded base's member that <c>base.</c> calls.</summary>
-        public ISymbol Member { get; } = member;
-
-        /// <summary>The embedded base.</summary>
-        public INamedTypeSymbol Base { get; } = baseType;
-    }
-
     /// <summary>
     /// What <c>base.</c> reaches in embedded bases: the members that <paramref name="type"/> overrides, unless a real base
     /// class has a member of that name (it wins). Nothing when the compiler extension, which compiles these calls, is off.
     /// </summary>
-    private static IEnumerable<Callable> CallableMembers(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
+    private static IEnumerable<Overridable> CallableMembers(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
     {
         if (!IdeCompilerExtension.IsActive(compilation))
         {
@@ -179,24 +168,8 @@ public sealed class EmbeddedBaseCompletionProvider : CompletionProvider
 
         HashSet<string> overridden = EmbeddedBases.Overridden(type);
         return EmbeddedBases.Overridables(type, compilation, ct)
-            .Where(o => overridden.Contains(o.Key) && !real.Contains(o.Member.Name) && o.Member is not IPropertySymbol { IsIndexer: true })
-            .Select(o => new Callable(o.Member, o.Base));
+            .Where(o => overridden.Contains(o.Key) && !real.Contains(o.Member.Name) && o.Member is not IPropertySymbol { IsIndexer: true });
     }
-
-    private static string KindTag(ISymbol member) => member switch
-    {
-        IPropertySymbol => WellKnownTags.Property,
-        IEventSymbol => WellKnownTags.Event,
-        _ => WellKnownTags.Method,
-    };
-
-    private static string AccessTag(Accessibility accessibility) => accessibility switch
-    {
-        Accessibility.Public => WellKnownTags.Public,
-        Accessibility.Internal => WellKnownTags.Internal,
-        Accessibility.Private => WellKnownTags.Private,
-        _ => WellKnownTags.Protected,
-    };
 
     private static TaggedText Tagged(SymbolDisplayPart part) => new(part.Kind switch
     {

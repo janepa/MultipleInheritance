@@ -23,7 +23,7 @@ public sealed class PassedBaseAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            if (start.Compilation.GetTypeByMetadataName(InheritsGenerator.InheritsAttributeMetadataName) is not null)
+            if (start.Compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute) is not null)
             {
                 start.RegisterOperationAction(Analyze, OperationKind.Invocation);
             }
@@ -76,7 +76,7 @@ public sealed class PassedBaseAnalyzer : DiagnosticAnalyzer
 
     /// <summary>Which embedded base the parameter of a generated constructor is; null for any other parameter.</summary>
     private static int? BaseIndex(IParameterSymbol parameter) =>
-        parameter.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "MultipleInheritance.EmbeddedBaseAttribute")
+        parameter.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == SharedNames.EmbeddedBaseAttribute)
             ?.ConstructorArguments.FirstOrDefault().Value as int?;
 
     /// <summary>
@@ -86,7 +86,7 @@ public sealed class PassedBaseAnalyzer : DiagnosticAnalyzer
     {
         IConversionOperation { OperatorMethod: null } conversion => IsCreatedHere(conversion.Operand, embedding, index),
         IConditionalOperation { WhenFalse: { } other } conditional => IsCreatedHere(conditional.WhenTrue, embedding, index) && IsCreatedHere(other, embedding, index),
-        IObjectCreationOperation { Constructor: { } created } => embedding.GetMembers($"__NewBase{index}From").OfType<IMethodSymbol>().Any(m =>
+        IObjectCreationOperation { Constructor: { } created } => embedding.GetMembers($"{SharedNames.NewBasePrefix}{index}{SharedNames.NewBaseFromSuffix}").OfType<IMethodSymbol>().Any(m =>
             m.ReturnType.IsSameAs(created.ContainingType)
             && m.Parameters.Length == created.Parameters.Length + 1
             && created.Parameters.Zip(m.Parameters, (x, y) => x.Type.IsSameAs(y.Type)).All(same => same)),

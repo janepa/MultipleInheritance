@@ -69,7 +69,7 @@ public static class RiderPlugin
         !Directory.Exists(packagedPlugins) ? null : Directory.GetFiles(packagedPlugins, "*.zip").FirstOrDefault(f => Manifest.OfPackage(f)?.Build == build);
 
     /// <summary>False when Rider has this version or a newer one, which may still wait for Rider's restart.</summary>
-    private static bool Install(string file, RiderFolders rider, string? running, bool runs)
+    private static bool Install(string file, RiderFolders rider, string? runningVersion, bool runs)
     {
         // The projects of a solution build in parallel.
         using var mutex = new Mutex(false, "MultipleInheritance.RiderPlugin");
@@ -93,7 +93,7 @@ public static class RiderPlugin
 
             IEnumerable<string> installed = !Directory.Exists(rider.Plugins) ? [] : Directory.GetDirectories(rider.Plugins, FolderName + "*")
                 .Select(Manifest.OfFolder).Where(m => m?.Id == plugin.Id).Select(m => m!.Version);
-            if (installed.Append(running).OfType<string>().Any(v => !PluginVersion.IsNewer(plugin.Version, v)))
+            if (installed.Append(runningVersion).OfType<string>().Any(v => !PluginVersion.IsNewer(plugin.Version, v)))
             {
                 return false;
             }

@@ -21,26 +21,9 @@ internal static class TypeRelations
     /// </summary>
     public static bool Related(INamedTypeSymbol source, INamedTypeSymbol target, Compilation? compilation, bool sameObject = false)
     {
-        // An interface and a struct (or sealed class) that doesn't implement it: C# says no value can be both.
-        // The object that embeds them can: 'amphibian is Engine e and IAmphibious a' (after 'Engine' the value
-        // is an Engine), 'amphibious is Engine e' (the IAmphibious may be an AmphibiousCar).
         if (source.TypeKind == TypeKind.Interface || target.TypeKind == TypeKind.Interface)
         {
-            INamedTypeSymbol @interface = source.TypeKind == TypeKind.Interface ? source : target;
-            INamedTypeSymbol other = source.TypeKind == TypeKind.Interface ? target : source;
-            return InheritorsIn(compilation, source, target).SelectMany(i => i.RelatedTo(other)).Any(type =>
-            {
-                // An interface value can be the boxed struct itself: 'swimmer is Engine', of a struct that implements ISwimmer.
-                bool boxed = source.TypeKind == TypeKind.Interface && type.AllInterfaces.Any(i => MayBeSame(i, source));
-                if (!Holds(type, sameObject) && !boxed)
-                {
-                    return false;
-                }
-
-                List<INamedTypeSymbol> bases = WithRealBases(type);
-                return (Relates(other, type) || bases.Any(b => Relates(other, b)))
-                    && (MayImplement(type, @interface) || bases.Any(b => MayImplement(b, @interface)));
-            });
+            return RelatedToInterface(source, target, compilation, sameObject);
         }
 
         // Derived to base: 'amphibian as Boat'.
@@ -70,10 +53,41 @@ internal static class TypeRelations
         return false;
     }
 
+    /// <summary>
+    /// An interface and a struct (or sealed class) that doesn't implement it: C# says no value can be both.
+    /// The object that embeds them can: <c>amphibian is Engine e and IAmphibious a</c> (after <c>Engine</c> the value
+    /// is an Engine), <c>amphibious is Engine e</c> (the IAmphibious may be an AmphibiousCar).
+    /// </summary>
+    private static bool RelatedToInterface(INamedTypeSymbol source, INamedTypeSymbol target, Compilation? compilation, bool sameObject)
+    {
+        INamedTypeSymbol @interface = source.TypeKind == TypeKind.Interface ? source : target;
+        INamedTypeSymbol other = source.TypeKind == TypeKind.Interface ? target : source;
+        return InheritorsIn(compilation, source, target).SelectMany(i => i.RelatedTo(other)).Any(type =>
+        {
+            // An interface value can be the boxed struct itself: 'swimmer is Engine', of a struct that implements ISwimmer.
+            bool boxed = source.TypeKind == TypeKind.Interface && type.AllInterfaces.Any(i => MayBeSame(i, source));
+            if (!Holds(type, sameObject) && !boxed)
+            {
+                return false;
+            }
+
+            List<INamedTypeSymbol> bases = WithRealBases(type);
+            return (Relates(other, type) || bases.Any(b => Relates(other, b)))
+                && (MayImplement(type, @interface) || bases.Any(b => MayImplement(b, @interface)));
+        });
+    }
+
     /// <summary>Whether a <paramref name="source"/> embeds a <paramref name="target"/> class, or a class derived from it: exactly this type, not one that only may be it.</summary>
     public static bool Embeds(INamedTypeSymbol source, INamedTypeSymbol target) =>
         source.TypeKind == TypeKind.Class && target is { TypeKind: TypeKind.Class, SpecialType: not SpecialType.System_Object }
         && Bases(source).Any(b => b.TypeKind == TypeKind.Class && b.SelfAndBaseTypes.Any(t => t.IsSameAs(target)));
+
+    /// <summary>
+    /// Whether the type, or the class that a type parameter is constrained to, is a <paramref name="target"/> only because it embeds
+    /// one: in C# itself, it isn't derived from it.
+    /// </summary>
+    public static bool OnlyEmbeds(ITypeSymbol source, INamedTypeSymbol target) =>
+        ClassOf(source) is { } type && Embeds(type, target) && !type.SelfAndBaseTypes.Any(t => t.IsSameAs(target));
 
     /// <summary>Whether the type, or a real base class of it, embeds anything.</summary>
     public static bool HasBases(INamedTypeSymbol type) => Bases(type).Count > 0;

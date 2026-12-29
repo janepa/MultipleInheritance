@@ -278,7 +278,7 @@ internal sealed partial class GenericCopies
         : _members.TryGetValue((copy, method), out MethodDefinition? member) ? member
         // 'Moor<T>__Embedded', which the original type got before its own body was copied.
         : _originals.TryGetValue(method, out MethodDefinition? original) ? CopyMethod(MemberOf(copy, original))
-        : method.Name.EndsWith(Suffix, StringComparison.Ordinal) ? copy.Methods.First(m => IsSame(m, method))
+        : method.Name.EndsWith(SharedNames.CopySuffix, StringComparison.Ordinal) ? copy.Methods.First(m => IsSame(m, method))
         : copy.Methods[method.DeclaringType.Methods.IndexOf(method)]; // of a library: it has the same place
 
     private FieldReference Map(FieldReference field, Parameters parameters)
@@ -382,7 +382,7 @@ internal sealed partial class GenericCopies
         return Use(CopyMethod(MemberOf(type, method)));
     }
 
-    private static string CopyName(string name) => name.IndexOf('`') is >= 0 and var arity ? name.Insert(arity, Suffix) : name + Suffix;
+    private static string CopyName(string name) => name.IndexOf('`') is >= 0 and var arity ? name.Insert(arity, SharedNames.CopySuffix) : name + SharedNames.CopySuffix;
 
     private void FailForLibrary(IGenericParameterProvider member, string name)
     {
@@ -392,7 +392,7 @@ internal sealed partial class GenericCopies
     }
 
     private static bool IsCopyOf(MethodDefinition candidate, MethodDefinition method) =>
-        candidate.Name == method.Name + Suffix && HasSameSignature(candidate, method);
+        candidate.Name == method.Name + SharedNames.CopySuffix && HasSameSignature(candidate, method);
 
     /// <summary>Whether it's the same method in a copy of the type.</summary>
     private static bool IsSame(MethodDefinition candidate, MethodDefinition method) =>
@@ -404,20 +404,17 @@ internal sealed partial class GenericCopies
         && candidate.Parameters.Zip(method.Parameters, (x, y) => IsSameButCopied(x.ParameterType, y.ParameterType)).All(same => same);
 
     /// <summary>Whether a parameter type is that of the original. In a copy, its type parameters have another owner, but the same names.</summary>
-    private static bool IsSameButCopied(TypeReference copy, TypeReference original) => copy.FullName.Replace(Suffix, "") == original.FullName;
+    private static bool IsSameButCopied(TypeReference copy, TypeReference original) => copy.FullName.Replace(SharedNames.CopySuffix, "") == original.FullName;
 
     /// <summary>The copy, in another library, of a method that this one overrides or implements.</summary>
     private MethodDefinition? CopyInLibrary(MethodDefinition method)
     {
         return Above(method.DeclaringType).Where(t => t.Module != module).SelectMany(t => t.Methods).FirstOrDefault(m =>
-            m.Name.EndsWith(Suffix, StringComparison.Ordinal) && m.IsVirtual
-            && (m.Name == method.Name + Suffix || method.Overrides.Any(o => m.Name == o.Name + Suffix))
+            m.Name.EndsWith(SharedNames.CopySuffix, StringComparison.Ordinal) && m.IsVirtual
+            && (m.Name == method.Name + SharedNames.CopySuffix || method.Overrides.Any(o => m.Name == o.Name + SharedNames.CopySuffix))
             && m.GenericParameters.Count == method.GenericParameters.Count && m.Parameters.Count == method.Parameters.Count);
 
-        static IEnumerable<TypeDefinition> Above(TypeDefinition type)
-        {
-            IEnumerable<TypeReference> direct = type.Interfaces.Select(i => i.InterfaceType).Concat(type.BaseType is null ? [] : [type.BaseType]);
-            return direct.Select(t => t.TryResolve()).OfType<TypeDefinition>().SelectMany(t => Above(t).Prepend(t));
-        }
+        static IEnumerable<TypeDefinition> Above(TypeDefinition type) =>
+            type.DirectBaseTypes.Select(t => t.TryResolve()).OfType<TypeDefinition>().SelectMany(t => Above(t).Prepend(t));
     }
 }

@@ -10,10 +10,11 @@ namespace MultipleInheritance.Weaver;
 /// A constructor can create an embedded base for the generated one: <c>: this(new Boat("Anna"))</c>, or <c>: base(…)</c> in
 /// a derived class. If the object overrides members of the base, that has to be the generated subclass, which needs the
 /// object. C# has no <c>this</c> there, but IL does: <c>new Boat("Anna")</c> becomes <c>__NewBase0From("Anna", this)</c>.
+/// Also what the subclass itself needs and C# can't write: its owner before the base's constructor runs, and calls of one
+/// exact method of the base.
 /// </summary>
 internal static class BaseCreation
 {
-    private const string ParameterAttribute = "MultipleInheritance.EmbeddedBaseAttribute";
 
     public static void Rewrite(TypeDefinition type)
     {
@@ -22,9 +23,9 @@ internal static class BaseCreation
             return;
         }
 
-        if (type.Name.StartsWith("__OverridesOf", StringComparison.Ordinal))
+        if (type.Name.StartsWith(SharedNames.OverridesTypePrefix, StringComparison.Ordinal))
         {
-            foreach (MethodDefinition method in type.Methods.Where(m => m.Name.StartsWith("__Base_", StringComparison.Ordinal) && m.HasBody))
+            foreach (MethodDefinition method in type.Methods.Where(m => m.Name.StartsWith(SharedNames.BaseCallPrefix, StringComparison.Ordinal) && m.HasBody))
             {
                 CallExactBase(method);
             }
@@ -32,11 +33,11 @@ internal static class BaseCreation
 
         foreach (MethodDefinition constructor in type.Methods.Where(m => m.IsConstructor && !m.IsStatic && m.HasBody))
         {
-            if (type.Name.StartsWith("__OverridesOf", StringComparison.Ordinal))
+            if (type.Name.StartsWith(SharedNames.OverridesTypePrefix, StringComparison.Ordinal))
             {
                 SetOwnerFirst(constructor);
             }
-            else if (FindChainedCall(constructor) is { } call && Definition((MethodReference)call.Operand) is { } target
+            else if (FindChainedCall(constructor) is { } call && ((MethodReference)call.Operand).TryResolve() is { } target
                 && target.Parameters.Any(IsEmbeddedBase))
             {
                 RewriteArguments(constructor, call, target);
@@ -44,7 +45,7 @@ internal static class BaseCreation
         }
     }
 
-    private static bool IsEmbeddedBase(ParameterDefinition parameter) => parameter.CustomAttributes.Any(a => a.AttributeType.FullName == ParameterAttribute);
+    private static bool IsEmbeddedBase(ParameterDefinition parameter) => parameter.CustomAttributes.Any(a => a.AttributeType.FullName == SharedNames.EmbeddedBaseAttribute);
 
     /// <summary>The call of another constructor of the type, or of its base class, if there is a <c>new</c> before it.</summary>
     private static Instruction? FindChainedCall(MethodDefinition constructor)
@@ -64,18 +65,6 @@ internal static class BaseCreation
         return null;
     }
 
-    private static MethodDefinition? Definition(MethodReference method)
-    {
-        try
-        {
-            return method.Resolve();
-        }
-        catch (AssemblyResolutionException)
-        {
-            return null;
-        }
-    }
-
     private static void RewriteArguments(MethodDefinition constructor, Instruction call, MethodDefinition target)
     {
         if (Sources(constructor.Body, call) is not { } stack)
@@ -86,18 +75,18 @@ internal static class BaseCreation
         var called = (MethodReference)call.Operand;
         foreach (ParameterDefinition parameter in target.Parameters.Where(IsEmbeddedBase))
         {
-            string name = "__NewBase" + parameter.CustomAttributes.First(a => a.AttributeType.FullName == ParameterAttribute).ConstructorArguments[0].Value + "From";
+            string name = SharedNames.NewBasePrefix + parameter.CustomAttributes.First(a => a.AttributeType.FullName == SharedNames.EmbeddedBaseAttribute).ConstructorArguments[0].Value + SharedNames.NewBaseFromSuffix;
             foreach (Instruction source in stack[stack.Count - target.Parameters.Count + parameter.Index])
             {
                 if (source.OpCode == OpCodes.Newobj && source.Operand is MethodReference created
                     && target.DeclaringType.Methods.FirstOrDefault(m => m.Name == name && Creates(m, called.DeclaringType, created)) is { } helper)
                 {
                     // Branches may lead to the 'newobj', so that instruction stays the first of the two.
-                    IlWeaver.MakeBranchesLong(constructor.Body);
+                    constructor.Body.MakeBranchesLong();
                     source.OpCode = OpCodes.Ldarg_0;
                     source.Operand = null;
                     ILProcessor il = constructor.Body.GetILProcessor();
-                    il.InsertAfter(source, il.Create(OpCodes.Call, Reference(constructor.Module, helper, called.DeclaringType)));
+                    il.InsertAfter(source, il.Create(OpCodes.Call, constructor.Module.ImportReference(helper).WithDeclaringType(called.DeclaringType)));
                 }
             }
         }
@@ -106,36 +95,8 @@ internal static class BaseCreation
     /// <summary>Whether the helper returns the created type and takes the same arguments, and then the object.</summary>
     private static bool Creates(MethodDefinition helper, TypeReference type, MethodReference created) =>
         helper.Parameters.Count == created.Parameters.Count + 1
-        && Name(helper.ReturnType, type) == Name(created.DeclaringType, null)
-        && helper.Parameters.Take(created.Parameters.Count).Zip(created.Parameters, (x, y) => Name(x.ParameterType, type) == Name(y.ParameterType, created.DeclaringType)).All(same => same);
-
-    /// <summary>The full name of the type, with the type arguments of <paramref name="context"/> for that type's parameters.</summary>
-    internal static string Name(TypeReference type, TypeReference? context) => type switch
-    {
-        GenericParameter { Type: GenericParameterType.Type } parameter when context is GenericInstanceType instance => Name(instance.GenericArguments[parameter.Position], null),
-        GenericParameter parameter => (parameter.Type == GenericParameterType.Type ? "!" : "!!") + parameter.Position,
-        GenericInstanceType generic => $"{generic.ElementType.FullName}<{string.Join(",", generic.GenericArguments.Select(a => Name(a, context)))}>",
-        ArrayType array => $"{Name(array.ElementType, context)}[{new string(',', array.Rank - 1)}]",
-        ByReferenceType reference => Name(reference.ElementType, context) + "&",
-        PointerType pointer => Name(pointer.ElementType, context) + "*",
-        IModifierType modified => Name(modified.ElementType, context),
-        _ => type.FullName,
-    };
-
-    private static MethodReference Reference(ModuleDefinition module, MethodDefinition helper, TypeReference type)
-    {
-        MethodReference imported = module.ImportReference(helper);
-        var reference = new MethodReference(helper.Name, imported.ReturnType, type) { HasThis = false };
-        foreach (ParameterDefinition parameter in imported.Parameters)
-        {
-            reference.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
-        }
-
-        return reference;
-    }
-
-    /// <summary>What the generator throws where C# can't write the call.</summary>
-    private const string ExactBaseCallMarker = "base call: ";
+        && helper.ReturnType.SignatureName(type) == created.DeclaringType.SignatureName(null)
+        && helper.Parameters.Take(created.Parameters.Count).Zip(created.Parameters, (x, y) => x.ParameterType.SignatureName(type) == y.ParameterType.SignatureName(created.DeclaringType)).All(same => same);
 
     /// <summary>
     /// <c>__Base_Load(int)</c> calls the base's <c>Load(int)</c>. In C#, <c>base.Load(1)</c> would be the <c>Load(object)</c> of
@@ -143,13 +104,13 @@ internal static class BaseCreation
     /// </summary>
     private static void CallExactBase(MethodDefinition method)
     {
-        if (method.Body.Instructions.FirstOrDefault(i => i.Operand is string text && text.StartsWith(ExactBaseCallMarker, StringComparison.Ordinal)) is not { } marker)
+        if (method.Body.Instructions.FirstOrDefault(i => i.Operand is string text && text.StartsWith(SharedNames.ExactBaseCallMarker, StringComparison.Ordinal)) is not { } marker)
         {
             return;
         }
 
-        string name = ((string)marker.Operand)[ExactBaseCallMarker.Length..];
-        for (TypeReference? type = method.DeclaringType.BaseType; type?.Resolve() is { } definition; type = definition.BaseType is { } next ? Substitute(next, type) : null)
+        string name = ((string)marker.Operand)[SharedNames.ExactBaseCallMarker.Length..];
+        for (TypeReference? type = method.DeclaringType.BaseType; type?.Resolve() is { } definition; type = definition.BaseType?.Substitute(type as GenericInstanceType))
         {
             if (definition.Methods.FirstOrDefault(m => IsCalled(m, type)) is not { } called)
             {
@@ -157,13 +118,7 @@ internal static class BaseCreation
             }
 
             ModuleDefinition module = method.Module;
-            MethodReference imported = module.ImportReference(called);
-            var reference = new MethodReference(called.Name, imported.ReturnType, module.ImportReference(type, method)) { HasThis = true };
-            foreach (ParameterDefinition parameter in imported.Parameters)
-            {
-                reference.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
-            }
-
+            MethodReference reference = module.ImportReference(called).WithDeclaringType(module.ImportReference(type, method));
             if (method.HasGenericParameters)
             {
                 var instance = new GenericInstanceMethod(reference);
@@ -197,31 +152,7 @@ internal static class BaseCreation
             m.Name == name && m.IsVirtual && !m.IsAbstract
             && m.Parameters.Count == method.Parameters.Count
             && m.GenericParameters.Count == method.GenericParameters.Count
-            && m.Parameters.Zip(method.Parameters, (x, y) => Name(x.ParameterType, type) == Name(y.ParameterType, null)).All(same => same);
-    }
-
-    /// <summary>The type, a base class of <paramref name="context"/>'s definition, with the type arguments of <paramref name="context"/>.</summary>
-    private static TypeReference Substitute(TypeReference type, TypeReference context)
-    {
-        switch (type)
-        {
-            case GenericParameter { Type: GenericParameterType.Type } parameter when context is GenericInstanceType instance:
-                return instance.GenericArguments[parameter.Position];
-            case GenericInstanceType generic:
-                var substituted = new GenericInstanceType(generic.ElementType);
-                foreach (TypeReference argument in generic.GenericArguments)
-                {
-                    substituted.GenericArguments.Add(Substitute(argument, context));
-                }
-
-                return substituted;
-            case ArrayType { IsVector: true } vector:
-                return new ArrayType(Substitute(vector.ElementType, context));
-            case ArrayType array:
-                return new ArrayType(Substitute(array.ElementType, context), array.Rank);
-            default:
-                return type;
-        }
+            && m.Parameters.Zip(method.Parameters, (x, y) => x.ParameterType.SignatureName(type) == y.ParameterType.SignatureName(null)).All(same => same);
     }
 
     /// <summary>
@@ -282,7 +213,7 @@ internal static class BaseCreation
     /// </summary>
     private static void SetOwnerFirst(MethodDefinition constructor)
     {
-        Instruction? store = constructor.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference { Name: "__owner" });
+        Instruction? store = constructor.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference { Name: SharedNames.OwnerField });
         Instruction? first = store;
         while (first is not null && first.OpCode != OpCodes.Ldarg_0)
         {

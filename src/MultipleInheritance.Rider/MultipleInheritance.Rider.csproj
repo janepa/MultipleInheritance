@@ -45,6 +45,7 @@
     <PackageReference Include="Lib.Harmony" />
     <Compile Include="..\Shared\GenericViews.cs" Link="GenericViews.cs" />
     <Compile Include="..\Shared\PluginVersion.cs" Link="PluginVersion.cs" />
+    <Compile Include="..\Shared\SharedNames.cs" Link="SharedNames.cs" />
     <Reference Include="$(RiderSdkPath)\JetBrains.*.dll" Exclude="$(RiderSdkPath)\JetBrains.*.Worker*.dll;$(RiderSdkPath)\JetBrains.Annotations.dll" Private="false" />
   </ItemGroup>
 

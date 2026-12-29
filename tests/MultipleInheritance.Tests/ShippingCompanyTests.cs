@@ -81,7 +81,7 @@ public sealed class ShippingCompanyTests : ProgramTests, IDisposable
             // Only works on Windows: a method with a list of arguments as in C.
             "ArgListKeyword", "ArgListExpression",
 
-            // Needs a reference with another name. ProgramTests has it.
+            // Needs a reference with another name. SourceFileTests has it.
             "ExternAliasDirective", "AliasKeyword",
 
             // Not in this version of C# yet.

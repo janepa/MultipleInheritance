@@ -14,9 +14,6 @@ namespace MultipleInheritance.Rider;
 /// </summary>
 internal static class TypeRelations
 {
-    /// <summary>As in src/Shared/DeclaredBases.cs.</summary>
-    private const string GenericBasesName = "__GenericBases";
-
     /// <summary>
     /// Whether a value of type <paramref name="source"/> can also be a <paramref name="target"/> although C# says it never
     /// can. <paramref name="sameObject"/>: the value is the object a pattern started from, only narrowed to
@@ -211,15 +208,13 @@ internal static class TypeRelations
                 List<Node> all = [owner, .. AllBases(owner)];
                 return all.Any(b => Is(b, from)) && all.Any(b => Is(b, to));
             });
-
-        static bool Is(Node type, Node ancestor) => Same(type, ancestor) || type.Element.IsDescendantOf(ancestor.Element);
     }
 
     /// <summary>Whether the conversion goes from a base class to a type that has it among several bases, and so can fail.</summary>
     public static bool IsDowncast(IType? source, IType? target, IPsiModule module) =>
         AsClassStructOrInterface(source) is { Element: IClass } from && AsClassStructOrInterface(target) is { } to && !Same(from, to)
         && Package.IsUsedBy(module)
-        && EmbeddedBases(to).Any(b => Same(b, from) || b.Element.IsDescendantOf(from.Element));
+        && EmbeddedBases(to).Any(b => Is(b, from));
 
     /// <summary>Whether an object of class <paramref name="target"/> may embed the <paramref name="source"/>: an object of a base class of it, or of a subclass of that.</summary>
     public static bool MayEmbed(IType? target, IType? source, IPsiModule module) =>
@@ -236,12 +231,12 @@ internal static class TypeRelations
         }
 
         List<Node> embedded = EmbeddedBases(from);
-        return embedded.Count > 0 && embedded.Prepend(from).Any(b => Same(b, to) || b.Element.IsDescendantOf(to.Element));
+        return embedded.Count > 0 && embedded.Prepend(from).Any(b => Is(b, to));
     }
 
     /// <summary>Whether <paramref name="tested"/> is <paramref name="type"/> or one of its real ancestors.</summary>
     public static bool IsSameOrAncestor(IType? tested, IType? type) =>
-        AsClassStructOrInterface(tested) is { } to && AsClassStructOrInterface(type) is { } from && (Same(from, to) || from.Element.IsDescendantOf(to.Element));
+        AsClassStructOrInterface(tested) is { } to && AsClassStructOrInterface(type) is { } from && Is(from, to);
 
     private readonly record struct Node(ITypeElement Element, IDeclaredType Type);
 
@@ -276,6 +271,9 @@ internal static class TypeRelations
             || declared.GetSubstitution() is var substitution && substitution.Domain.Any(p => substitution[p] is { } argument && MentionsTypeParameter(argument)),
         _ => false,
     };
+
+    /// <summary>The same type, a subclass, or an implementation of the interface.</summary>
+    private static bool Is(Node type, Node ancestor) => Same(type, ancestor) || type.Element.IsDescendantOf(ancestor.Element);
 
     /// <summary>The same type, a subclass or an ancestor.</summary>
     private static bool SameHierarchy(Node a, Node b) =>
@@ -335,7 +333,7 @@ internal static class TypeRelations
             }
         }
 
-        foreach (IParameter parameter in type.NestedTypes.Where(t => t is IInterface && t.ShortName == GenericBasesName)
+        foreach (IParameter parameter in type.NestedTypes.Where(t => t is IInterface && t.ShortName == SharedNames.GenericBasesInterface)
             .SelectMany(t => t.GetMembers()).OfType<IMethod>().SelectMany(m => m.Parameters))
         {
             yield return parameter.Type;
@@ -346,6 +344,10 @@ internal static class TypeRelations
     /// The types with several bases that the project can see, and their subclasses. Each implements IMultipleInheritance,
     /// and Rider's index finds the types that name a type in their base list.
     /// </summary>
+    /// <remarks>
+    /// The compiler extension has an index of its own, because the compiler asks about every type test. The plugin mostly asks
+    /// about what Rider already reports as an error or warning, or finds no conversion for, so it can look at all of them.
+    /// </remarks>
     private static IEnumerable<Node> Inheritors(IPsiModule module)
     {
         ISymbolScope scope = module.GetPsiServices().Symbols.GetSymbolScope(module, withReferences: true, caseSensitive: true);

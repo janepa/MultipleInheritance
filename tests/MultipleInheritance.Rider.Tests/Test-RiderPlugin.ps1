@@ -40,7 +40,7 @@ function Invoke-Checked([string] $what, [scriptblock] $command) {
     if ($LASTEXITCODE -ne 0) { $output | Out-Host; throw "$what failed." }
 }
 
-# Fresh copies: the tests must not see the repository's own Directory.*.props, nor output of an earlier run.
+# The tests must not see output of an earlier run.
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
 $feed = New-Item -ItemType Directory "$work/feed"
 if (-not $RiderSdkPath -and -not (Test-Path "$env:ProgramW6432/JetBrains/JetBrains Rider *")) { $RiderSdkPath = $engine.DirectoryName }

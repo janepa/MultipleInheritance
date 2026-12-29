@@ -12,12 +12,6 @@ internal static partial class TypeEmitter
 {
     private sealed partial class Builder
     {
-        private static bool IsSwitchGoverningCandidate(ITypeSymbol type) =>
-            type.TypeKind == TypeKind.Enum
-            || type.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16
-                or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
-                or SpecialType.System_Char or SpecialType.System_Boolean;
-
         // Emitted after the type, one class per accessor of a member that the type cannot use directly.
         private readonly List<string> _accessors = [];
 
@@ -98,8 +92,7 @@ internal static partial class TypeEmitter
             switch (member)
             {
                 case IMethodSymbol method:
-                    w.Line($"{head}{RefReturnModifier(method.RefKind)}{TypeText(method.ReturnType)} {Escape(method.Name)}{TypeParameterList(method.TypeParameters)}"
-                        + "(" + string.Join(", ", method.Parameters.Select(FormatParameter)) + ")" + Constraints(method.TypeParameters) + ";");
+                    w.Line(head + MethodSignature(method, Escape(method.Name)) + Constraints(method.TypeParameters) + ";");
                     break;
 
                 case IPropertySymbol property:
@@ -109,7 +102,7 @@ internal static partial class TypeEmitter
                     }
 
                     w.Line($"{head}{RefReturnModifier(property.RefKind)}{property.Type.ToDisplayString(TypeFormat)} "
-                        + (property.IsIndexer ? $"this[{string.Join(", ", property.Parameters.Select(FormatParameter))}]" : Escape(property.Name)) + " { "
+                        + PropertyName(property) + " { "
                         + (Getter(property) is { } getter ? AccessorModifier(property, getter) + "get; " : "")
                         + (Setter(property) is { } setter ? AccessorModifier(property, setter) + (setter.IsInitOnly ? "init; " : "set; ") : "") + "}");
                     break;
@@ -132,132 +125,59 @@ internal static partial class TypeEmitter
 
             BaseInfo b = candidate.Base;
             ISymbol member = candidate.Symbol;
-            string @static = member.IsStatic ? "static " : "";
+            string modifiers = member.IsStatic ? "static " : candidate.IsVirtual ? "virtual " : "";
             string receiver = member.IsStatic ? member.ContainingType.ToDisplayString(KeyFormat) : $"this.{b.FieldName}";
-            string doc = $"""/// <inheritdoc cref="{(member.GetDocumentationCommentId() ?? "")}"/>""";
 
             // A virtual one is what the base calls when it isn't overridden further, so it calls the base's own implementation.
             string? subclass = !candidate.IsVirtual ? null
                 : b.IsAlwaysSubclass ? $"(({b.OverridesName}){receiver})"
                 : $"this.{b.SubclassName}";
-            @static += candidate.IsVirtual ? "virtual " : "";
-
+            w.Line($"""/// <inheritdoc cref="{(member.GetDocumentationCommentId() ?? "")}"/>""");
             switch (member)
             {
                 case IMethodSymbol method:
                 {
-                    string access = AccessFor(method, method.Parameters.Select(p => p.Type).Append(method.ReturnType));
+                    string access = AccessFor(method, TypesOf(method));
                     string typeParameters = TypeParameterList(method.TypeParameters);
-                    string arguments = string.Join(", ", method.Parameters.Select(p => FormatArgument(p)));
-                    w.Line(doc);
+                    string arguments = ArgumentList(method.Parameters);
                     EmitAttributes(w, method.GetAttributes(), null);
                     EmitMetadataAttributes(w, method);
                     EmitPermissions(w, b, method);
                     EmitAttributes(w, method.GetReturnTypeAttributes(), "return: ");
                     EmitPriority(w, candidate.Priority);
-                    w.Line($"{access} {@static}{ReadOnlyModifier(b, method)}{RefReturnModifier(method.RefKind)}{TypeText(method.ReturnType)} "
-                        + Escape(method.Name) + typeParameters
-                        + "(" + string.Join(", ", method.Parameters.Select(FormatParameter)) + ")"
-                        + Constraints(method.TypeParameters));
+                    w.Line($"{access} {modifiers}{ReadOnlyModifier(b, method)}{MethodSignature(method, Escape(method.Name))}{Constraints(method.TypeParameters)}");
                     EmitCall(w, candidate, method, subclass, $"{BaseCallName(method)}{typeParameters}({arguments})",
                         Reach(candidate, method, receiver, $"{receiver}.{Escape(method.Name)}{typeParameters}({arguments})", arguments, typeParameters));
                     break;
                 }
 
                 case IPropertySymbol property:
-                {
-                    string access = AccessFor(property, property.Parameters.Select(p => p.Type).Append(property.Type));
-                    string name = property.IsIndexer
-                        ? $"this[{string.Join(", ", property.Parameters.Select(FormatParameter))}]"
-                        : Escape(property.Name);
-                    string arguments = string.Join(", ", property.Parameters.Select(p => FormatArgument(p)));
-                    string target = property.IsIndexer ? $"{receiver}[{arguments}]" : $"{receiver}.{Escape(property.Name)}";
-                    w.Line(doc);
-                    if (indexerName is not null)
-                    {
-                        w.Line($"[global::System.Runtime.CompilerServices.IndexerName({SymbolDisplay.FormatLiteral(indexerName, quote: true)})]");
-                    }
-
-                    EmitAttributes(w, property.GetAttributes(), null);
-                    EmitMetadataAttributes(w, property);
-                    EmitPriority(w, candidate.Priority);
-                    string head = $"{access} {@static}";
-                    string type = RefReturnModifier(property.RefKind) + property.Type.ToDisplayString(TypeFormat);
-                    IMethodSymbol? getter = Getter(property) is { } g && IsReachable(g) ? g : null;
-                    IMethodSymbol? setter = Setter(property) is { IsInitOnly: false } s && IsReachable(s)
-                        && (property.IsStatic || (!(b.IsValueType && _targetIsReadOnly) && !candidate.GetOnly))
-                            ? s
-                            : null;
-                    string get = getter is null ? "" : BaseGet(candidate, property, subclass, arguments, Reach(candidate, getter, receiver, target, arguments));
-                    if (property.RefKind != RefKind.None)
-                    {
-                        w.Line($"{head}{type} {name} => {get};");
-                        break;
-                    }
-
-                    if (getter is not null && InitStatement(candidate, property) is { } initialize)
-                    {
-                        w.Line($"{head}{type} {name}");
-                        w.Open();
-                        EmitAttributes(w, getter.GetAttributes().Where(IsObsoleteAttribute), null);
-                        w.Line($"{ForwardedAccessorModifier(getter, access)}{ReadOnlyModifier(b, getter)}get => {get};");
-                        EmitAttributes(w, Setter(property)!.GetAttributes().Where(IsObsoleteAttribute), null);
-                        w.Line($"{ForwardedAccessorModifier(Setter(property)!, access)}init => {initialize};");
-                        w.Close();
-                        break;
-                    }
-
-                    if (getter is not null && setter is null && !IsObsolete(getter))
-                    {
-                        w.Line($"{head}{ReadOnlyModifier(b, getter)}{type} {name} => {get};");
-                        break;
-                    }
-
-                    w.Line($"{head}{type} {name}");
-                    w.Open();
-                    if (getter is not null)
-                    {
-                        EmitAttributes(w, getter.GetAttributes().Where(IsObsoleteAttribute), null);
-                        w.Line($"{(setter is null ? "" : ForwardedAccessorModifier(getter, access))}{ReadOnlyModifier(b, getter)}get => {get};");
-                    }
-
-                    if (setter is not null)
-                    {
-                        EmitAttributes(w, setter.GetAttributes().Where(IsObsoleteAttribute), null);
-                        string values = $"{arguments}{(arguments.Length == 0 ? "" : ", ")}value";
-                        w.Line((getter is null ? "" : ForwardedAccessorModifier(setter, access))
-                            + BaseSet(candidate, property, subclass, values, Reach(candidate, setter, receiver, $"{target} = value", values)));
-                    }
-
-                    w.Close();
+                    EmitForwardedProperty(w, candidate, property, indexerName, modifiers, receiver, subclass);
                     break;
-                }
 
                 case IFieldSymbol { IsConst: true } constant:
                 {
-                    w.Line(doc);
                     EmitAttributes(w, constant.GetAttributes().Where(IsObsoleteAttribute), null);
-                    w.Line(AccessFor(constant, [constant.Type]) + " const " + constant.Type.ToDisplayString(KeyFormat) + " " + Escape(constant.Name) + " = "
+                    w.Line(AccessFor(constant, TypesOf(constant)) + " const " + constant.Type.ToDisplayString(KeyFormat) + " " + Escape(constant.Name) + " = "
                         + (IsDirect(constant) ? $"{receiver}.{Escape(constant.Name)}" : FormatDefaultValue(constant.Type, constant.ConstantValue)) + ";");
                     break;
                 }
 
                 case IFieldSymbol field:
                 {
-                    string access = AccessFor(field, [field.Type]);
+                    string access = AccessFor(field, TypesOf(field));
                     string target = Reach(candidate, field, receiver, $"{receiver}.{Escape(field.Name)}", "");
                     bool canSet = !field.IsReadOnly && (field.IsStatic || (!(b.IsValueType && _targetIsReadOnly) && !candidate.GetOnly));
                     string readOnly = field.IsStatic ? "" : ReadOnlyModifier(b, true);
-                    w.Line(doc);
                     EmitAttributes(w, field.GetAttributes().Where(IsObsoleteAttribute), null);
                     EmitMetadataAttributes(w, field);
                     if (!canSet)
                     {
-                        w.Line($"{access} {@static}{readOnly}{field.Type.ToDisplayString(TypeFormat)} {Escape(field.Name)} => {target};");
+                        w.Line($"{access} {modifiers}{readOnly}{field.Type.ToDisplayString(TypeFormat)} {Escape(field.Name)} => {target};");
                         break;
                     }
 
-                    w.Line($"{access} {@static}{field.Type.ToDisplayString(TypeFormat)} {Escape(field.Name)}");
+                    w.Line($"{access} {modifiers}{field.Type.ToDisplayString(TypeFormat)} {Escape(field.Name)}");
                     w.Open();
                     w.Line($"{readOnly}get => {target};");
                     w.Line($"set => {target} = value;");
@@ -269,9 +189,8 @@ internal static partial class TypeEmitter
                 case IEventSymbol @event:
                 {
                     string target = $"{receiver}.{Escape(@event.Name)}";
-                    w.Line(doc);
                     EmitAttributes(w, @event.GetAttributes().Where(IsObsoleteAttribute), null);
-                    w.Line(AccessFor(@event, [@event.Type]) + " " + @static + "event " + @event.Type.ToDisplayString(TypeFormat) + " " + Escape(@event.Name));
+                    w.Line(AccessFor(@event, TypesOf(@event)) + " " + modifiers + "event " + @event.Type.ToDisplayString(TypeFormat) + " " + Escape(@event.Name));
                     w.Open();
                     EmitEventAccessors(
                         w, b, @event, implements: null,
@@ -283,6 +202,76 @@ internal static partial class TypeEmitter
             }
 
             w.Line();
+        }
+
+        /// <param name="modifiers">What comes after the accessibility: <c>static</c> or <c>virtual</c>.</param>
+        /// <param name="receiver">The embedded base, or its type for a static property.</param>
+        /// <param name="subclass">The base as the generated subclass, if the property is virtual.</param>
+        private void EmitForwardedProperty(
+            CodeWriter w, Candidate candidate, IPropertySymbol property, string? indexerName, string modifiers, string receiver, string? subclass)
+        {
+            BaseInfo b = candidate.Base;
+            string access = AccessFor(property, TypesOf(property));
+            string name = PropertyName(property);
+            string arguments = ArgumentList(property.Parameters);
+            string target = property.IsIndexer ? $"{receiver}[{arguments}]" : $"{receiver}.{Escape(property.Name)}";
+            if (indexerName is not null)
+            {
+                w.Line($"[global::System.Runtime.CompilerServices.IndexerName({SymbolDisplay.FormatLiteral(indexerName, quote: true)})]");
+            }
+
+            EmitAttributes(w, property.GetAttributes(), null);
+            EmitMetadataAttributes(w, property);
+            EmitPriority(w, candidate.Priority);
+            string head = $"{access} {modifiers}";
+            string type = RefReturnModifier(property.RefKind) + property.Type.ToDisplayString(TypeFormat);
+            IMethodSymbol? getter = Getter(property) is { } g && IsReachable(g) ? g : null;
+            IMethodSymbol? setter = Setter(property) is { IsInitOnly: false } s && IsReachable(s)
+                && (property.IsStatic || (!(b.IsValueType && _targetIsReadOnly) && !candidate.GetOnly))
+                    ? s
+                    : null;
+            string get = getter is null ? "" : BaseGet(candidate, property, subclass, arguments, Reach(candidate, getter, receiver, target, arguments));
+            if (property.RefKind != RefKind.None)
+            {
+                w.Line($"{head}{type} {name} => {get};");
+                return;
+            }
+
+            if (getter is not null && InitStatement(candidate, property) is { } initialize)
+            {
+                w.Line($"{head}{type} {name}");
+                w.Open();
+                EmitAttributes(w, getter.GetAttributes().Where(IsObsoleteAttribute), null);
+                w.Line($"{ForwardedAccessorModifier(getter, access)}{ReadOnlyModifier(b, getter)}get => {get};");
+                EmitAttributes(w, Setter(property)!.GetAttributes().Where(IsObsoleteAttribute), null);
+                w.Line($"{ForwardedAccessorModifier(Setter(property)!, access)}init => {initialize};");
+                w.Close();
+                return;
+            }
+
+            if (getter is not null && setter is null && !IsObsolete(getter))
+            {
+                w.Line($"{head}{ReadOnlyModifier(b, getter)}{type} {name} => {get};");
+                return;
+            }
+
+            w.Line($"{head}{type} {name}");
+            w.Open();
+            if (getter is not null)
+            {
+                EmitAttributes(w, getter.GetAttributes().Where(IsObsoleteAttribute), null);
+                w.Line($"{(setter is null ? "" : ForwardedAccessorModifier(getter, access))}{ReadOnlyModifier(b, getter)}get => {get};");
+            }
+
+            if (setter is not null)
+            {
+                EmitAttributes(w, setter.GetAttributes().Where(IsObsoleteAttribute), null);
+                string values = $"{arguments}{(arguments.Length == 0 ? "" : ", ")}value";
+                w.Line((getter is null ? "" : ForwardedAccessorModifier(setter, access))
+                    + BaseSet(candidate, property, subclass, values, Reach(candidate, setter, receiver, $"{target} = value", values)));
+            }
+
+            w.Close();
         }
 
         /// <summary>
@@ -302,7 +291,7 @@ internal static partial class TypeEmitter
             string receiver = member.IsStatic ? "null!"
                 : candidate.Forwarder is null && TypeThatForwards(candidate.Base.Type, member) is null ? field
                 : $"{RuntimeName}.GetBase<{member.ContainingType.ToDisplayString(KeyFormat)}>({field})";
-            return $"{Accessor(member)}{typeArguments}({receiver}{(arguments.Length == 0 ? "" : ", ")}{arguments})";
+            return $"{AddUnsafeAccessor(member)}{typeArguments}({receiver}{(arguments.Length == 0 ? "" : ", ")}{arguments})";
         }
 
         /// <summary>
@@ -328,22 +317,15 @@ internal static partial class TypeEmitter
         private bool CanUseAccessor(ISymbol member)
         {
             List<string> parameters = Nesting(member.ContainingType.OriginalDefinition).SelectMany(t => t.TypeParameters).Select(p => p.Name).ToList();
-            IEnumerable<ITypeSymbol> types = member switch
-            {
-                IMethodSymbol m => m.Parameters.Select(p => p.Type).Append(m.ReturnType).Concat(m.TypeParameters.SelectMany(t => t.ConstraintTypes)),
-                IPropertySymbol p => p.Parameters.Select(x => x.Type).Append(p.Type),
-                IFieldSymbol f => [f.Type],
-                IEventSymbol e => [e.Type],
-                _ => [],
-            };
+            IEnumerable<ITypeSymbol> constraints = member is IMethodSymbol method ? method.TypeParameters.SelectMany(t => t.ConstraintTypes) : [];
             return OverrideAccessibility(member) is not null
                 && !member.ContainingType.IsValueType
                 && parameters.Distinct().Count() == parameters.Count
-                && types.Append(member.ContainingType).All(t => _compilation.IsSymbolAccessibleWithin(t, _compilation.Assembly));
+                && TypesOf(member).Concat(constraints).Append(member.ContainingType).All(t => _compilation.IsSymbolAccessibleWithin(t, _compilation.Assembly));
         }
 
         /// <summary>Generates the accessor for a method or field and returns its name: <c>global::__Accessor0&lt;int&gt;.Reach</c>.</summary>
-        private string Accessor(ISymbol member)
+        private string AddUnsafeAccessor(ISymbol member)
         {
             // An unsafe accessor may not be in a generic type, unless its type parameters are those of the type it reaches into.
             ISymbol definition = member.OriginalDefinition;

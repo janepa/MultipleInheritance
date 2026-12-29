@@ -498,23 +498,10 @@ public class OverrideTests
         Assert.True(CodeFixes.GeneratorRefresh.IsAvailable, "Roslyn's request to run generators again is not there (Workspace.EnqueueUpdateSourceGeneratorVersion)");
     }
 
-    private static Compilation Generate([StringSyntax(Language.CSharp)] string source)
-    {
-        CSharpParseOptions options = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
-        CSharpCompilation compilation = CSharpCompilation.Create(
-            "OverrideTest" + Guid.NewGuid().ToString("N"),
-            [CSharpSyntaxTree.ParseText(Bases, options), CSharpSyntaxTree.ParseText("using MultipleInheritance;\n" + source, options)],
-            GeneratorTests.References.Value,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
-        CSharpGeneratorDriver.Create([new InheritsGenerator().AsSourceGenerator()], parseOptions: options)
-            .RunGeneratorsAndUpdateCompilation(compilation, out Compilation output, out _, TestContext.Current.CancellationToken);
-        return output;
-    }
+    /// <summary>The source with <see cref="Bases"/> and everything that the generator adds.</summary>
+    private static Compilation Generate([StringSyntax(Language.CSharp)] string source) => Generate(source, optOut: false, out _, out _);
 
-    private static (ImmutableArray<Diagnostic> Diagnostics, string Generated) Compile([StringSyntax(Language.CSharp)] string source, bool optOut = false) =>
-        Compile(source, optOut, out _, out string generated) is var diagnostics ? (diagnostics, generated) : default;
-
-    private static ImmutableArray<Diagnostic> Compile(string source, bool optOut, out byte[] image, out string generated)
+    private static Compilation Generate(string source, bool optOut, out GeneratorDriver driver, out ImmutableArray<Diagnostic> diagnostics)
     {
         CSharpParseOptions options = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         if (optOut)
@@ -527,8 +514,17 @@ public class OverrideTests
             [CSharpSyntaxTree.ParseText(Bases, options), CSharpSyntaxTree.ParseText("using MultipleInheritance;\n" + source, options)],
             GeneratorTests.References.Value,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
-        GeneratorDriver driver = CSharpGeneratorDriver.Create([new InheritsGenerator().AsSourceGenerator()], parseOptions: options)
-            .RunGeneratorsAndUpdateCompilation(compilation, out Compilation output, out ImmutableArray<Diagnostic> generatorDiagnostics, TestContext.Current.CancellationToken);
+        driver = CSharpGeneratorDriver.Create([new InheritsGenerator().AsSourceGenerator()], parseOptions: options)
+            .RunGeneratorsAndUpdateCompilation(compilation, out Compilation output, out diagnostics, TestContext.Current.CancellationToken);
+        return output;
+    }
+
+    private static (ImmutableArray<Diagnostic> Diagnostics, string Generated) Compile([StringSyntax(Language.CSharp)] string source, bool optOut = false) =>
+        Compile(source, optOut, out _, out string generated) is var diagnostics ? (diagnostics, generated) : default;
+
+    private static ImmutableArray<Diagnostic> Compile(string source, bool optOut, out byte[] image, out string generated)
+    {
+        Compilation output = Generate(source, optOut, out GeneratorDriver driver, out ImmutableArray<Diagnostic> generatorDiagnostics);
         generated = string.Join("\n", driver.GetRunResult().GeneratedTrees.Select(t => t.ToString()));
 
         var stream = new MemoryStream();

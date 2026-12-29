@@ -28,7 +28,7 @@ public sealed class ImplicitDowncastAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            if (start.Compilation.GetTypeByMetadataName(InheritsGenerator.InheritsAttributeMetadataName) is null)
+            if (start.Compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute) is null)
             {
                 return;
             }

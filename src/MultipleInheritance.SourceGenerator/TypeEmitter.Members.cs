@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -51,144 +50,6 @@ internal static partial class TypeEmitter
             return existing;
         }
 
-        private void AssignBaseNames(List<BaseInfo> bases, MemberSet existing)
-        {
-            var usedParameterNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (IParameterSymbol parameter in PrimaryConstructor()?.Parameters ?? Enumerable.Empty<IParameterSymbol>())
-            {
-                usedParameterNames.Add(parameter.Name);
-            }
-
-            usedParameterNames.UnionWith(RealBaseConstructors().SelectMany(c => c.Parameters).Select(p => p.Name));
-            foreach (BaseInfo info in bases)
-            {
-                string simpleName = info.Type.Name;
-                bool duplicateName = bases.Count(b => b.Type.Name == simpleName) > 1;
-                string suffix = duplicateName ? info.Index.ToString(CultureInfo.InvariantCulture) : "";
-
-                string accessor = $"As{simpleName}{suffix}";
-                if (!existing.Contains(accessor))
-                {
-                    info.AccessorName = accessor;
-                    existing.OtherNames.Add(accessor);
-                }
-
-                string parameter = char.ToLowerInvariant(simpleName[0]) + simpleName.Substring(1) + suffix;
-                while (!usedParameterNames.Add(parameter))
-                {
-                    parameter += "_";
-                }
-
-                info.ParameterName = parameter;
-                info.OverridesName = $"__OverridesOf{simpleName}{suffix}";
-                info.BaseCallsName = $"__BaseOf{simpleName}{suffix}";
-
-                // Field initializer used by every constructor that does not chain to another one.
-                if (info.IsAlwaysSubclass)
-                {
-                    info.HasDefaultInitializer = true; // created on first use, as the subclass
-                    info.CanBeSubclass = _languageVersion >= LanguageVersion.CSharp12;
-                }
-                else if (info.IsValueType)
-                {
-                    bool hasExplicitParameterless = info.Type.InstanceConstructors
-                        .Any(c => c.Parameters.Length == 0 && !c.IsImplicitlyDeclared);
-                    if (hasExplicitParameterless && !HasRequiredMembers(info.Type))
-                    {
-                        info.InitializerExpression = $"new {info.Display}()";
-                    }
-
-                    info.HasDefaultInitializer = true;
-                }
-                else if (IsDefaultConstructible(info.Type))
-                {
-                    info.InitializerExpression = $"new {info.Display}()";
-                    info.HasDefaultInitializer = true;
-                }
-                else if (NullArgumentsConstructor(info.Type) is { } constructor)
-                {
-                    // 'new WeakReference(null)': a constructor whose parameters all accept null.
-                    IEnumerable<string> arguments = constructor.Parameters
-                        .Where(p => !p.IsOptional && !p.IsParams)
-                        .Select(p => $"default({p.Type.ToDisplayString(TypeFormat)})");
-                    info.InitializerExpression = $"new {info.Display}({string.Join(", ", arguments)})";
-                    info.HasDefaultInitializer = true;
-                }
-                else if (!info.IsOverridden && SharedDefault(info.Type) is { } shared)
-                {
-                    // 'TimeZoneInfo.Utc', 'TimeProvider.System', 'DBNull.Value': the type's own default instance.
-                    info.InitializerExpression = $"{info.Display}.{Escape(shared.Name)}";
-                    info.HasDefaultInitializer = true;
-                    info.IsSharedDefault = true;
-                }
-                else if (info.IsCreatedAsSubclass || info.IsCreatedAsPlainSubclass)
-                {
-                    info.InitializerExpression = $"new {info.OverridesName}{(info.IsCreatedAsSubclass ? "(owner)" : "()")}";
-                    info.HasDefaultInitializer = true;
-                }
-
-                if (info is { IsValueType: false, IsAlwaysSubclass: false, IsSharedDefault: false } && !_targetIsStruct && _languageVersion >= LanguageVersion.CSharp12)
-                {
-                    info.BaseConstructorArguments = info.InitializerExpression is null ? null : SubclassConstructorArguments(info.Type);
-                    if (info.InitializerExpression is null || info.BaseConstructorArguments is not null)
-                    {
-                        info.CreatingConstructors.AddRange(CreatingConstructors(info.Type));
-                    }
-
-                    info.CanBeSubclass = info.BaseConstructorArguments is not null || info.CreatingConstructors.Count > 0;
-                }
-            }
-        }
-
-        /// <summary>Names of static members that hold a type's default instance, in order of preference.</summary>
-        private static readonly string[] SharedDefaultNames = ["Empty", "Default", "Instance", "Value", "Null", "System", "Utc", "Invariant", "InvariantCulture"];
-
-        /// <summary>A non-abstract type's accessible constructor whose required parameters all accept null.</summary>
-        private IMethodSymbol? NullArgumentsConstructor(INamedTypeSymbol type)
-        {
-            if (type.IsAbstract || HasRequiredMembers(type))
-            {
-                return null;
-            }
-
-            return type.InstanceConstructors
-                .Where(c => c.Parameters.Length > 0 && !IsObsolete(c) && c.Parameters.All(AcceptsNull))
-                .OrderBy(c => c.Parameters.Length)
-                .FirstOrDefault(c => _compilation.IsSymbolAccessibleWithin(c, _target));
-        }
-
-        private static bool AcceptsNull(IParameterSymbol p) =>
-            p.IsOptional || p.IsParams
-            || p.RefKind == RefKind.None
-                && (p.Type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }
-                    || p.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T);
-
-        /// <summary>A static, read-only member of the type that holds an instance of it, like <c>TimeZoneInfo.Utc</c>.</summary>
-        private ISymbol? SharedDefault(INamedTypeSymbol type)
-        {
-            foreach (string name in SharedDefaultNames)
-            {
-                foreach (ISymbol member in type.GetMembers(name))
-                {
-                    ITypeSymbol? memberType = member switch
-                    {
-                        IFieldSymbol { IsStatic: true, IsReadOnly: true } field => field.Type,
-                        IPropertySymbol { IsStatic: true, IsIndexer: false, GetMethod: not null, SetMethod: null, ReturnsByRef: false, ReturnsByRefReadonly: false } property => property.Type,
-                        _ => null,
-                    };
-                    if (memberType is not null
-                        && memberType.IsSameAs(type)
-                        && !IsObsolete(member)
-                        && _compilation.IsSymbolAccessibleWithin(member, _target))
-                    {
-                        return member;
-                    }
-                }
-            }
-
-            return null;
-        }
-
         private static bool IsObsolete(ISymbol symbol) => symbol.GetAttributes().Any(IsObsoleteAttribute);
 
         /// <summary><c>[Obsolete("…", error: true)]</c>: no code can use the member, not even with the warning turned off.</summary>
@@ -197,103 +58,6 @@ internal static partial class TypeEmitter
 
         private static bool IsObsoleteAttribute(AttributeData attribute) =>
             attribute.AttributeClass is { Name: "ObsoleteAttribute", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
-
-        /// <summary>The constructor that <c>new T()</c> or <c>: base()</c> calls; null if arguments are needed.</summary>
-        private IMethodSymbol? ConstructorWithoutArguments(INamedTypeSymbol type) =>
-            NeedsBases(type) ? null : type.InstanceConstructors
-                .Where(c => c.Parameters.All(p => p.IsOptional || p.IsParams) && !IsObsoleteError(c))
-                .OrderBy(c => c.Parameters.Length)
-                .FirstOrDefault(c => _compilation.IsSymbolAccessibleWithin(c, _target));
-
-        /// <summary>The types that <see cref="NeedsBases"/> is looking at.</summary>
-        private readonly HashSet<INamedTypeSymbol> _needsBases = [with(SymbolEqualityComparer.Default)];
-
-        /// <summary>
-        /// Whether a type of this compilation that declares no constructor will get one that takes some of its bases,
-        /// because they have no default. It isn't visible here: the type still seems to have C#'s parameterless one.
-        /// </summary>
-        private bool NeedsBases(INamedTypeSymbol type)
-        {
-            if (type.TypeKind != TypeKind.Class
-                || !type.ContainingAssembly.IsSameAs(_compilation.Assembly)
-                || type.InstanceConstructors.Any(c => !c.IsImplicitlyDeclared)
-                || !_needsBases.Add(type))
-            {
-                return false;
-            }
-
-            try
-            {
-                // One with overrides is created as the generated subclass, and so is an abstract one that has all its members.
-                return EmbeddedBases(type).Any(b => b.TypeKind == TypeKind.Class
-                        && !IsDefaultConstructible(b) && NullArgumentsConstructor(b) is null && SharedDefault(b) is null
-                        && !(b.IsAbstract && SubclassConstructorArguments(b) is not null && (type.IsAbstract || UnimplementedMembers(b, []).Count == 0)))
-                    && !type.GetMembers().Any(m => m.OverridesNothing);
-            }
-            finally
-            {
-                _needsBases.Remove(type);
-            }
-        }
-
-        /// <summary>
-        /// The constructors of the real base class that the generated ones pass arguments to, when it has none without:
-        /// <c>class Van(string model)</c>. Empty when <c>: base()</c> works, and for a type with a primary constructor,
-        /// which has the arguments in its base list.
-        /// </summary>
-        private List<IMethodSymbol> RealBaseConstructors()
-        {
-            if (!RealBaseNeedsArguments() || PrimaryConstructor() is not null)
-            {
-                return [];
-            }
-
-            INamedTypeSymbol type = _target.BaseType!;
-            return type.InstanceConstructors
-                .Where(c => c.Parameters.Length > 0 && !c.IsVararg && !IsObsoleteError(c)
-                    && c.Parameters.All(p => IsForwardable(p.Type))
-                    && !(type.IsRecord && c.Parameters.Length == 1 && c.Parameters[0].Type.IsSameAs(type)) // copies a record
-                    && _compilation.IsSymbolAccessibleWithin(c, _target))
-                .ToList();
-        }
-
-        private bool RealBaseNeedsArguments() =>
-            !_targetIsStruct && _target.BaseType is { TypeKind: TypeKind.Class, SpecialType: not SpecialType.System_Object } type
-            && ConstructorWithoutArguments(type) is null;
-
-        private bool IsDefaultConstructible(INamedTypeSymbol type)
-        {
-            if (type.IsAbstract)
-            {
-                return false;
-            }
-
-            IMethodSymbol? constructor = ConstructorWithoutArguments(type);
-            if (constructor is null)
-            {
-                return false;
-            }
-
-            bool setsRequired = constructor.GetAttributes()
-                .Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute");
-            return setsRequired || !HasRequiredMembers(type);
-        }
-
-        private static bool HasRequiredMembers(INamedTypeSymbol type)
-        {
-            foreach (INamedTypeSymbol current in type.SelfAndBaseTypes)
-            {
-                foreach (ISymbol member in current.GetMembers())
-                {
-                    if (member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true })
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            return false;
-        }
 
         private List<Candidate> SelectForwardedMembers(List<BaseInfo> bases, MemberSet existing)
         {
@@ -304,42 +68,14 @@ internal static partial class TypeEmitter
                 candidates.AddRange(info.Members);
             }
 
-            // Ambiguity: the same signature from two bases, or a property/field/event name that
-            // another base also uses. Like C++, ambiguous members are not usable unqualified.
-            var ambiguousKeys = new HashSet<string>(StringComparer.Ordinal);
-            foreach (IGrouping<string, Candidate> group in candidates.GroupBy(c => $"{c.Kind}:{c.Key}"))
-            {
-                List<BaseInfo> owners = group.Select(c => c.Base).Distinct().ToList();
-                if (owners.Count > 1)
-                {
-                    ambiguousKeys.Add(group.Key);
-                    ReportAmbiguity(group.First(), owners, existing);
-                }
-            }
-
-            var ambiguousNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (IGrouping<string, Candidate> group in candidates.Where(c => c.Kind != CandidateKind.Indexer).GroupBy(c => c.Name))
-            {
-                List<BaseInfo> owners = group.Select(c => c.Base).Distinct().ToList();
-                bool hasNonMethod = group.Any(c => c.Kind == CandidateKind.Other);
-                bool alreadyReported = group.Any(c => ambiguousKeys.Contains($"{c.Kind}:{c.Key}"));
-                if (owners.Count > 1 && hasNonMethod)
-                {
-                    ambiguousNames.Add(group.Key);
-                    if (!alreadyReported)
-                    {
-                        ReportAmbiguity(group.First(), owners, existing);
-                    }
-                }
-            }
-
+            (HashSet<string> ambiguousKeys, HashSet<string> ambiguousNames) = FindAmbiguities(candidates, existing);
             var accessors = new HashSet<string>(
                 candidates.Where(c => c.Kind == CandidateKind.Other).Select(c => c.Name).Concat(existing.OtherNames).SelectMany(n => AccessorPrefixes.Select(p => p + n)),
                 StringComparer.Ordinal);
             var selected = new List<Candidate>();
             foreach (Candidate candidate in candidates)
             {
-                if (ambiguousKeys.Contains($"{candidate.Kind}:{candidate.Key}") || ambiguousNames.Contains(candidate.Name))
+                if (ambiguousKeys.Contains(IdOf(candidate)) || ambiguousNames.Contains(candidate.Name))
                 {
                     continue;
                 }
@@ -361,6 +97,51 @@ internal static partial class TypeEmitter
             selected.AddRange(SelectRestrictedMembers(bases, existing, candidates));
             selected.AddRange(_openMembers);
             RankOverloads(selected, bases);
+            MakeVirtual(selected);
+            return selected;
+        }
+
+        /// <summary>
+        /// Finds the members that several bases have, and reports them (MI0002): the <see cref="IdOf"/> of those with the same
+        /// signature, and the names of which at least one is a property, a field or an event.
+        /// </summary>
+        private (HashSet<string> Keys, HashSet<string> Names) FindAmbiguities(List<Candidate> candidates, MemberSet existing)
+        {
+            // Ambiguity: the same signature from two bases, or a property/field/event name that
+            // another base also uses. Like C++, ambiguous members are not usable unqualified.
+            var ambiguousKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (IGrouping<string, Candidate> group in candidates.GroupBy(IdOf))
+            {
+                List<BaseInfo> owners = group.Select(c => c.Base).Distinct().ToList();
+                if (owners.Count > 1)
+                {
+                    ambiguousKeys.Add(group.Key);
+                    ReportAmbiguity(group.First(), owners, existing);
+                }
+            }
+
+            var ambiguousNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (IGrouping<string, Candidate> group in candidates.Where(c => c.Kind != CandidateKind.Indexer).GroupBy(c => c.Name))
+            {
+                List<BaseInfo> owners = group.Select(c => c.Base).Distinct().ToList();
+                bool hasNonMethod = group.Any(c => c.Kind == CandidateKind.Other);
+                bool alreadyReported = group.Any(c => ambiguousKeys.Contains(IdOf(c)));
+                if (owners.Count > 1 && hasNonMethod)
+                {
+                    ambiguousNames.Add(group.Key);
+                    if (!alreadyReported)
+                    {
+                        ReportAmbiguity(group.First(), owners, existing);
+                    }
+                }
+            }
+
+            return (ambiguousKeys, ambiguousNames);
+        }
+
+        /// <summary>Marks the forwarders that can be virtual, and tells their bases, whose generated subclass overrides those members.</summary>
+        private void MakeVirtual(List<Candidate> selected)
+        {
             for (int i = 0; i < selected.Count; i++)
             {
                 if (!selected[i].IsLeftOpen && CanBeVirtual(selected[i]))
@@ -369,8 +150,6 @@ internal static partial class TypeEmitter
                     selected[i].Base.VirtualForwarders.Add(selected[i]);
                 }
             }
-
-            return selected;
         }
 
         /// <summary>
@@ -388,7 +167,7 @@ internal static partial class TypeEmitter
                 // C# has one 'Item' per class, whatever the base calls its indexer.
                 && !(candidate.Kind == CandidateKind.Indexer && candidate.Base.Members.Any(c => c.Name == "Item"))
                 && OverrideAccessibility(member) is not null
-                && !TypesIn(member).Any(IsLessAccessible) // the forwarder is less accessible than an override has to be
+                && !TypesOf(member).Any(IsLessAccessible) // the forwarder is less accessible than an override has to be
                 && !IsObsoleteError(member)
                 && !member.IsRecordEquality
                 && !(member is IPropertySymbol { GetMethod: { } getter } && IsObsoleteError(getter))
@@ -471,7 +250,7 @@ internal static partial class TypeEmitter
                 foreach (Candidate candidate in members)
                 {
                     _ct.ThrowIfCancellationRequested();
-                    if (seen.Add($"{candidate.Kind}:{candidate.Key}")
+                    if (seen.Add(IdOf(candidate))
                         && !(_targetIsStruct && info.IsValueType && !candidate.Symbol.IsStatic && ReturnsByRef(candidate.Symbol)))
                     {
                         yield return candidate;
@@ -627,8 +406,7 @@ internal static partial class TypeEmitter
                     _ct.ThrowIfCancellationRequested();
 
                     // Members first seen on a more derived type hide/override the ones below them.
-                    string seenKey = candidate.Kind == CandidateKind.Method ? candidate.Key : $"{candidate.Kind}:{candidate.Key}";
-                    if (!seen.Add(seenKey))
+                    if (!seen.Add(IdOf(candidate)))
                     {
                         continue;
                     }
@@ -648,8 +426,11 @@ internal static partial class TypeEmitter
         private static Candidate ForwardedAgain(Candidate c, BaseInfo info, INamedTypeSymbol type) =>
             new(c.Symbol, info, c.Key, c.Name, c.Kind, c.GetOnly || (type.IsValueType && type.IsReadOnly && c.Base.IsValueType), type, c.IsVirtual) { ForwarderPriority = c.Priority };
 
+        /// <summary>The same for members that hide each other, or that are ambiguous when two bases have them.</summary>
+        private static string IdOf(Candidate candidate) => $"{candidate.Kind}:{candidate.Key}";
+
         private Candidate? OwnCandidate(ISymbol member, BaseInfo info) =>
-            IsRestricted(member) || (member is IPropertySymbol property && !HasPublicAccessor(property)) ? null : CreateCandidate(member, info);
+            IsRestricted(member) ? null : CreateCandidate(member, info);
 
         private Candidate? CreateCandidate(ISymbol member, BaseInfo info)
         {
@@ -678,14 +459,20 @@ internal static partial class TypeEmitter
             _ => false,
         };
 
+        /// <summary>The types that the declaration of a member mentions, without those of constraints.</summary>
+        private static IEnumerable<ITypeSymbol> TypesOf(ISymbol member) => member switch
+        {
+            IMethodSymbol m => m.Parameters.Select(p => p.Type).Append(m.ReturnType),
+            IPropertySymbol p => p.Parameters.Select(x => x.Type).Append(p.Type),
+            IEventSymbol e => [e.Type],
+            IFieldSymbol f => [f.Type],
+            _ => [],
+        };
+
         /// <summary>One that is as accessible as the property, and more than 'init'.</summary>
         private bool HasUsableAccessor(IPropertySymbol property) =>
             Getter(property)?.DeclaredAccessibility == property.DeclaredAccessibility
             || (Setter(property) is { IsInitOnly: false } setter && setter.DeclaredAccessibility == property.DeclaredAccessibility);
-
-        private bool HasPublicAccessor(IPropertySymbol property) =>
-            Getter(property)?.DeclaredAccessibility == Accessibility.Public
-            || (Setter(property) is { IsInitOnly: false } setter && setter.DeclaredAccessibility == Accessibility.Public);
 
         private bool AllowsUnsafe => _compilation.Options is CSharpCompilationOptions { AllowUnsafe: true };
 

@@ -109,22 +109,10 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
     {
         var states = new Dictionary<Instruction, List<HashSet<Value>>> { [_body.Instructions[0]] = [] };
         var pending = new Queue<Instruction>([_body.Instructions[0]]);
-        foreach (ExceptionHandler handler in _body.ExceptionHandlers)
+        foreach ((Instruction start, List<HashSet<Value>> caught) in HandlerStarts())
         {
-            var unknown = new Value(null, null, IsObject: false);
-            if (handler.FilterStart is { } filter)
-            {
-                states[filter] = [[unknown]];
-                pending.Enqueue(filter);
-            }
-
-            states[handler.HandlerStart] = handler.HandlerType switch
-            {
-                ExceptionHandlerType.Catch => [[new Value(null, handler.CatchType, IsObject: true)]],
-                ExceptionHandlerType.Filter => [[unknown]],
-                _ => [],
-            };
-            pending.Enqueue(handler.HandlerStart);
+            states[start] = caught;
+            pending.Enqueue(start);
         }
 
         while (pending.TryDequeue(out Instruction? instruction))
@@ -167,15 +155,7 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
                     return null;
                 }
 
-                bool hasMore = false;
-                foreach ((HashSet<Value> before, HashSet<Value> values) in known.Zip(stack))
-                {
-                    int count = before.Count;
-                    before.UnionWith(values);
-                    hasMore |= before.Count > count;
-                }
-
-                if (hasMore)
+                if (AddValues(known, stack))
                 {
                     pending.Enqueue(next);
                 }
@@ -183,6 +163,40 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
         }
 
         return states;
+    }
+
+    /// <summary>Where the code of <c>catch</c>, <c>when</c> and <c>finally</c> starts, and what is on the stack there: the exception, if any.</summary>
+    private IEnumerable<(Instruction Start, List<HashSet<Value>> Stack)> HandlerStarts()
+    {
+        var unknown = new Value(null, null, IsObject: false);
+        foreach (ExceptionHandler handler in _body.ExceptionHandlers)
+        {
+            if (handler.FilterStart is { } filter)
+            {
+                yield return (filter, [[unknown]]);
+            }
+
+            yield return (handler.HandlerStart, handler.HandlerType switch
+            {
+                ExceptionHandlerType.Catch => [[new Value(null, handler.CatchType, IsObject: true)]],
+                ExceptionHandlerType.Filter => [[unknown]],
+                _ => [],
+            });
+        }
+    }
+
+    /// <summary>Adds the values that another way to the same instruction brings. Returns whether any of them is new.</summary>
+    private static bool AddValues(List<HashSet<Value>> known, List<HashSet<Value>> stack)
+    {
+        bool hasMore = false;
+        foreach ((HashSet<Value> before, HashSet<Value> values) in known.Zip(stack))
+        {
+            int count = before.Count;
+            before.UnionWith(values);
+            hasMore |= before.Count > count;
+        }
+
+        return hasMore;
     }
 
     private Value Result(Instruction instruction, List<HashSet<Value>> taken)
@@ -321,13 +335,7 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
                 break;
         }
 
-        void Expect(int index, TypeReference? type)
-        {
-            foreach (Value value in taken[index].Where(v => Concerns(v.Type, type)))
-            {
-                _demands.Add(new Demand(value, type, instruction, taken.Count - 1 - index, Through: false));
-            }
-        }
+        void Expect(int index, TypeReference? type) => AddDemands(instruction, taken, index, type);
 
         void ExpectSame(int index, int other)
         {
@@ -348,29 +356,47 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
         int receiver = called.HasThis && instruction.OpCode.Code != Code.Newobj ? 1 : 0;
         if (receiver == 1)
         {
-            bool isAddress = instruction.Previous is { OpCode.Code: Code.Constrained } prefix && IsLoose((TypeReference)prefix.Operand);
-            TypeReference? expected = isAddress ? Meets((GenericParameter)instruction.Previous!.Operand, called.DeclaringType) ? null : called.DeclaringType
-                : taken[0].Any(v => v.Type is ByReferenceType) ? null
-                : called.DeclaringType;
-            Expect(0, expected, isAddress);
+            // No cast if the constraints that are left are enough, or if it's the address of a struct.
+            GenericParameter? constrained = instruction.Previous is { OpCode.Code: Code.Constrained, Operand: GenericParameter parameter } && IsLoose(parameter) ? parameter : null;
+            bool isFine = constrained is not null ? Meets(constrained, called.DeclaringType) : taken[0].Any(v => v.Type is ByReferenceType);
+            AddDemands(instruction, taken, 0, isFine ? null : called.DeclaringType, isAddress: constrained is not null);
         }
 
-        // 'new Action(boat.Sail)' takes an object, but the method belongs to a class, or extends one.
-        TypeReference? target = instruction.OpCode.Code == Code.Newobj && called.Parameters.Count == 2
-            && instruction.Previous is { OpCode.Code: Code.Ldftn or Code.Ldvirtftn, Operand: MethodReference bound }
-            ? bound.HasThis ? bound.DeclaringType : bound.Parameters.Count > 0 ? ActualType(bound.Parameters[0].ParameterType, bound) : null
-            : null;
+        TypeReference? target = DelegateTarget(instruction, called);
         for (int i = 0; i < called.Parameters.Count; i++)
         {
-            Expect(receiver + i, i == 0 && target is not null ? target : ActualType(called.Parameters[i].ParameterType, called), isAddress: false, isExtended: i == 0 && target is not null);
+            bool isExtended = i == 0 && target is not null;
+            AddDemands(instruction, taken, receiver + i, isExtended ? target : ActualType(called.Parameters[i].ParameterType, called), isExtended: isExtended);
+        }
+    }
+
+    /// <summary>
+    /// <c>new Action(boat.Sail)</c> takes an object, but the method belongs to a class, or extends one: that class. Null for
+    /// any other call.
+    /// </summary>
+    private static TypeReference? DelegateTarget(Instruction instruction, MethodReference called)
+    {
+        if (instruction.OpCode.Code != Code.Newobj || called.Parameters.Count != 2
+            || instruction.Previous is not { OpCode.Code: Code.Ldftn or Code.Ldvirtftn, Operand: MethodReference bound })
+        {
+            return null;
         }
 
-        void Expect(int index, TypeReference? type, bool isAddress, bool isExtended = false)
+        if (bound.HasThis)
         {
-            foreach (Value value in taken[index].Where(v => Concerns(v.Type, type)))
-            {
-                _demands.Add(new Demand(value, type, instruction, taken.Count - 1 - index, isAddress, isExtended));
-            }
+            return bound.DeclaringType;
+        }
+
+        return bound.Parameters.Count > 0 ? ActualType(bound.Parameters[0].ParameterType, bound) : null;
+    }
+
+    /// <param name="index">Which of the values that the instruction takes.</param>
+    /// <param name="type">What it's used as; null if any type will do.</param>
+    private void AddDemands(Instruction instruction, List<HashSet<Value>> taken, int index, TypeReference? type, bool isAddress = false, bool isExtended = false)
+    {
+        foreach (Value value in taken[index].Where(v => Concerns(v.Type, type)))
+        {
+            _demands.Add(new Demand(value, type, instruction, taken.Count - 1 - index, isAddress, isExtended));
         }
     }
 
@@ -389,17 +415,19 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
             return null;
         }
 
-        if (ofCollections)
-        {
-            // 'Action moor = amphibian.Moor', where 'static void Moor(this Boat boat)'.
-            if (demand.IsExtended && copies.Embeds(type) && GenericCopies.IsClass(target) && !IsA(type, target))
-            {
-                return target;
-            }
+        return ofCollections ? CastOfCollection(demand, type, target) : CastInCopy(demand, type, target);
+    }
 
-            return GenericCopies.IsView(target) && (copies.IsCollectionOfEmbedding(target) || copies.IsCollectionOfEmbedding(type)) && !IsA(type, target) ? target : null;
-        }
+    private TypeReference? CastOfCollection(Demand demand, TypeReference type, TypeReference target)
+    {
+        // 'Action moor = amphibian.Moor', where 'static void Moor(this Boat boat)'.
+        bool isExtended = demand.IsExtended && copies.Embeds(type) && GenericCopies.IsClass(target);
+        bool isView = GenericCopies.IsView(target) && (copies.IsCollectionOfEmbedding(target) || copies.IsCollectionOfEmbedding(type));
+        return (isExtended || isView) && !IsA(type, target) ? target : null;
+    }
 
+    private TypeReference? CastInCopy(Demand demand, TypeReference type, TypeReference target)
+    {
         if (demand.Through)
         {
             return target;
@@ -412,7 +440,13 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
                 return target != type && demand.Value.IsObject ? target : null;
             }
 
-            return !demand.Value.IsObject && target.TryResolve() is not { IsValueType: false } || Meets((GenericParameter)type, target) ? null : target;
+            if (Meets((GenericParameter)type, target))
+            {
+                return null;
+            }
+
+            // Only a value that is on the stack as an object can be cast to a struct, or to a type that may be one.
+            return demand.Value.IsObject || target.TryResolve() is { IsValueType: false } ? target : null;
         }
 
         if (type is ByReferenceType || IsA(type, target))
@@ -445,8 +479,7 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
         }
 
         return type.TryResolve() is { } definition
-            && definition.Interfaces.Select(i => i.InterfaceType).Concat(definition.BaseType is null ? [] : [definition.BaseType])
-                .Any(t => IsA(t.Substitute(type as GenericInstanceType), target));
+            && definition.DirectBaseTypes.Any(t => IsA(t.Substitute(type as GenericInstanceType), target));
     }
 
     // ------------------------------------------------------------------ the casts
@@ -459,7 +492,7 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
             return;
         }
 
-        IlWeaver.MakeBranchesLong(_body);
+        _body.MakeBranchesLong();
         ILProcessor il = _body.GetILProcessor();
         var atConsumer = new List<(Demand Demand, TypeReference Cast)>();
         foreach (var group in uses.GroupBy(u => u.Demand.Value.Source))
@@ -498,11 +531,12 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
         int deepest = uses.Max(u => u.Demand.Depth);
         for (int depth = 0; depth <= deepest; depth++)
         {
-            if (uses.FirstOrDefault(u => u.Demand.Depth == depth) is { Cast: { } cast } use)
+            (Demand? demand, TypeReference? cast) = uses.FirstOrDefault(u => u.Demand.Depth == depth);
+            if (cast is not null)
             {
-                if (use.Demand.Through)
+                if (demand!.Through)
                 {
-                    TypeReference type = ElementType(use.Demand.Value.Type)!;
+                    TypeReference type = ElementType(demand.Value.Type)!;
                     code.Add(il.Create(OpCodes.Ldobj, type));
                     code.Add(il.Create(OpCodes.Box, type));
                 }
@@ -515,7 +549,7 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
                 break;
             }
 
-            if ((uses.FirstOrDefault(u => u.Demand.Depth == depth).Cast ?? TypeOnStack(consumer, popped - 1 - depth, stack[^(depth + 1)])) is not { } waitingType)
+            if ((cast ?? TypeOnStack(consumer, popped - 1 - depth, stack[^(depth + 1)])) is not { } waitingType)
             {
                 copies.FailInCopy(uses[0].Demand.Value.Type!, consumer, $"'{GenericCopies.Display(uses[0].Demand.Value.Type!)}' is used in a way that the weaver doesn't support");
                 return;
@@ -528,8 +562,16 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
         }
 
         code.AddRange(waiting.Select(v => il.Create(OpCodes.Ldloc, v)));
+        InsertBefore(il, consumer, code, dropConstrained: uses.Any(u => u.Demand.Through));
+    }
 
-        // The first instruction stays the same object: a branch, a line or a 'try' may start there.
+    /// <summary>
+    /// Inserts the code before the instruction and its prefixes. The first instruction stays the same object: a branch, a line
+    /// or a <c>try</c> may start there.
+    /// </summary>
+    /// <param name="dropConstrained">The code has made an object of the address that <c>constrained.</c> is for.</param>
+    private static void InsertBefore(ILProcessor il, Instruction consumer, List<Instruction> code, bool dropConstrained)
+    {
         Instruction first = consumer;
         while (first.Previous is { OpCode.OpCodeType: OpCodeType.Prefix } prefix)
         {
@@ -538,7 +580,7 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
 
         for (Instruction? current = first; ; current = current.Next)
         {
-            if (current.OpCode.Code != Code.Constrained || !uses.Any(u => u.Demand.Through))
+            if (current.OpCode.Code != Code.Constrained || !dropConstrained)
             {
                 Instruction same = Instruction.Create(OpCodes.Nop);
                 (same.OpCode, same.Operand) = (current.OpCode, current.Operand);

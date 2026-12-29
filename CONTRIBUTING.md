@@ -7,6 +7,7 @@ Bug reports are welcome. For a bug, please add a small example that shows it, an
 - [Build and test](#build-and-test)
 - [Tests in the IDEs](#tests-in-the-ides)
 - [Projects](#projects)
+- [Where to start](#where-to-start)
 - [Try the package in another solution](#try-the-package-in-another-solution)
 - [The Rider plugin](#the-rider-plugin)
 - [Releases](#releases)
@@ -69,7 +70,7 @@ dotnet test --project tests/MultipleInheritance.RiderIde.Tests
 
 - **Visual Studio** runs on a desktop that you don't see, next to any Visual Studio you have open. `EditorTests` checks what the package does while you type: completion, Go to Definition, and that new overrides and bases work before you save. `DebuggerTests` steps through a program and edits it while it runs. Each test class starts a Visual Studio of its own. The tests need Visual Studio 2026.
 - **VS Code** runs on such a desktop too, with settings of its own and a copy of your C# extension. The tests need VS Code in its usual folder (or set `VSCODE_FOLDER`) and the C# extension, but not the C# Dev Kit. `Driver/driver.js` runs inside VS Code and does what the tests ask for.
-- **Rider** runs there too, with settings, plugins and caches of its own, so yours don't change. The tests need a licence, such as JetBrains' free one for non-commercial use. They copy `%APPDATA%\JetBrains\Rider2026.3\rider.key`, which Rider writes when you activate it (or the file in `RIDER_LICENSE_FILE`), and delete the copy when they're done.
+- **Rider** runs there too, with settings, plugins and caches of its own, so yours don't change. The tests need Rider in its usual folder (or set `RIDER_HOME`) and a licence, such as JetBrains' free one for non-commercial use. They copy `%APPDATA%\JetBrains\Rider2026.3\rider.key`, which Rider writes when you activate it (or the file in `RIDER_LICENSE_FILE`), and delete the copy when they're done.
 
 The tests in Visual Studio and VS Code also run on GitHub every week ([visual-studio.yml](.github/workflows/visual-studio.yml), [vscode.yml](.github/workflows/vscode.yml)). The Rider tests don't, because they'd need a licence there.
 
@@ -80,21 +81,32 @@ You can run them all at once, as **Run All Tests** in Visual Studio does. Each p
 | Folder | What it is |
 |---|---|
 | `src/MultipleInheritance` | The runtime library (`net11.0`): the `[Inherits<T>]` attribute, and the helpers that the generated and rewritten code calls. |
-| `src/MultipleInheritance.SourceGenerator` | The source generator, plus an analyzer and a suppressor (`netstandard2.0`, Roslyn 5.12). `TypeEmitter` does most of the work; it's split into one file for each part, such as `TypeEmitter.Overrides.cs` and `TypeEmitter.Operators.cs`. |
+| `src/MultipleInheritance.SourceGenerator` | The source generator, plus five analyzers and a suppressor (`netstandard2.0`, Roslyn 5.12). `TypeEmitter` does most of the work; it's split into one file for each part, such as `TypeEmitter.Overrides.cs` and `TypeEmitter.Operators.cs`. |
 | `src/MultipleInheritance.CompilerExtension` | Extends the compiler's type rules, so that tests between a base and the type that inherits it compile as written (see [How it works](README.md#how-it-works)). Loaded like an analyzer (`netstandard2.0`). On by default. |
 | `src/MultipleInheritance.CodeFixes` | IDE features: completion after `override` and `base.` for members of embedded bases, quick fixes (Ctrl+. / Alt+Enter) for generic code and for projects that turn the compiler extension off, and the compiler extension in the IDE's own process. A separate assembly, because these need parts of Roslyn that only IDEs have. |
 | `src/MultipleInheritance.Weaver` | The build tool, with two steps: `rewrite` (Roslyn) and `weave` (Mono.Cecil). `build/MultipleInheritance.Weaver.targets` adds them to the build. |
 | `src/MultipleInheritance.Rider` | The JetBrains Rider plugin: teaches Rider's own C# engine the compiler extension's rules (`net10.0`). Needs an installed Rider to build, so it isn't part of the default build. |
 | `src/MultipleInheritance.Package` | Packs everything above into one NuGet package, `MultipleInheritance` (see [Try the package in another solution](#try-the-package-in-another-solution)). It has no code of its own. |
-| `src/Shared` | Rules that several of these projects need, such as which bases a type has. Compiled into each of them, so that they always agree. |
+| `src/Shared` | What several of these projects need, such as the rules for which bases a type has, and the names in generated code (`SharedNames`). Compiled into each of them, so that they always agree. |
 | `samples/MultipleInheritance.Examples` | Runnable examples, one in each file: `AmphibiousCar`, practical uses such as `TextConnection`, `Job<T>` and `Invoice`, and `AuditedList` from the README. The Rider and IDE tests compile them too. |
-| `tests/MultipleInheritance.Tests` | xunit.v3 tests: run-time behaviour, generator diagnostics, what the IDE sees, rewriter output, the compiler extension (on and off), overrides of embedded bases, the quick fixes and completion lists, and the IDEs' own code-style rules. The `Programs` folder has more than 200 small programs that go through the whole build and run, and `LikeInheritance` about 100 that must do the same with an embedded base as with a real one. `FrameworkSweepTests` inherits from the classes and structs of .NET itself. |
+| `tests/MultipleInheritance.Tests` | xunit.v3 tests: run-time behaviour, generator diagnostics, what the IDE sees, rewriter output, the compiler extension (on and off), overrides of embedded bases, the quick fixes and completion lists, and the IDEs' own code-style rules. The `Programs` folder has more than 350 small programs that go through the whole build and run, and `LikeInheritance` more than 200 that must do the same with an embedded base as with a real one. `FrameworkSweepTests` inherits from the classes and structs of .NET itself. |
 | `tests/MultipleInheritance.Rider.Tests` | Scripts that test the Rider plugin on Rider's own C# engine (JetBrains' InspectCode runs the same assemblies, here with the .NET settings that Rider uses), and what the package does in Rider's builds. |
 | `tests/MultipleInheritance.VisualStudio.Tests` | xunit.v3 tests in the installed Visual Studio, through its automation interface (EnvDTE). See [Tests in the IDEs](#tests-in-the-ides). |
 | `tests/MultipleInheritance.VSCode.Tests` | The same in the installed VS Code, through a small extension. |
 | `tests/MultipleInheritance.RiderIde.Tests` | The same in the installed Rider with the plugin, through Rider's MCP server. Also what the completion lists show, and that Rider logs no errors. |
 | `tests/ShippingCompany` | The large program described in [Build and test](#build-and-test). |
 | `tests/Shared` | Code of all three: starts an IDE on a hidden desktop, and makes the solution from the sample projects in `MultipleInheritance.Rider.Tests`. |
+
+## Where to start
+
+| To change | Look at |
+|---|---|
+| Which members a type gets from its bases | `Builder.SelectMembers` in `TypeEmitter.Builder.cs`. It calls the steps in order, and each is in a `TypeEmitter` file of its own |
+| What generated code looks like | `Builder.EmitBody` in `TypeEmitter.Emission.cs` |
+| An error or warning of the generator | `Diagnostics.cs`. A new one also goes in `LiveDiagnosticsAnalyzer` (for VS Code), `AnalyzerReleases.Unshipped.md` and the README's table |
+| How a type test is rewritten | `FileRewriter.Rewrite` in `SourceRewriter.File.cs` |
+| What happens to the compiled assembly | `IlWeaver.Weave`, which calls the steps in order |
+| What the compiler accepts | `Patches.cs` applies the patches. Each `Patches.*.cs` has those for one topic, with a list at the top. The rule itself is usually in `TypeRelations.cs`. Rider needs the same change (`EnginePatches.cs`) |
 
 ## Try the package in another solution
 
@@ -183,7 +195,7 @@ Start with [How it works](README.md#how-it-works) in the README. These are the d
 - **Events.** An event raised by an embedded `Boat` has the `Boat` as its `sender`, and in woven code, a cast finds the `AmphibiousCar`. But WPF looks up the bindings of a `PropertyChanged` by the object itself. So the events of interfaces in `System.ComponentModel` and `System.Collections.Specialized` go through an `EventRelay`: it adds one handler to the base, which calls the handlers of your object with the right `sender`. Other events don't, because a handler that was added to the object could then not be removed from its `Boat`.
 - **JSON.** `InheritanceJsonConverter` gives System.Text.Json its own object converter, told which constructor to use: with the generated ones, it couldn't choose. That converter is internal to System.Text.Json. Without it, a converter based on the public API takes over, which can't do `[JsonDerivedType]` and references.
 - **`foreach`.** `GetEnumerator` is a member like any other. With two embedded collections it's ambiguous, and `foreach` is error CS1579 until the type declares it: `public List<string>.Enumerator GetEnumerator() => AsList.GetEnumerator();`.
-- **VS Code** doesn't show a generator's diagnostics while you type. In its language server only, an analyzer reports MI0001 to MI0013, MI0016 to MI0021 and MI0023 as well. MI0014 and MI0015 always come from an analyzer.
+- **VS Code** doesn't show a generator's diagnostics while you type. In its language server only, an analyzer reports MI0001 to MI0007, MI0011 to MI0013, MI0016 to MI0021 and MI0023 as well. MI0014 and MI0015 always come from an analyzer.
 
 ### Source rewriter
 
@@ -242,17 +254,17 @@ Another one lets `==` compare two objects of such types (`amphibian == boat`), a
 
 As the types are unions, the compiler reads `amphibian is Boat` as a pattern. One patch has it use the ordinary operator in expression trees, which can't contain patterns, and for tests that can't succeed, so that `amphibian is string` is warning CS0184, as for any class.
 
-Two more are for conversions: a cast that succeeds only at run time (`(RescueCar)boat`), and the first argument of an extension method (`amphibian.Moor()` for `Moor(this Boat boat)`). Another one takes a conversion away: the union would convert a `Boat` to an `AmphibiousCar` implicitly, so the compiler would pick the wrong overload, or the wrong type for `flag ? amphibian : boat`.
+Three more are for conversions: one for a cast that succeeds only at run time (`(RescueCar)boat`), and two for the first argument of an extension method (`amphibian.Moor()` for `Moor(this Boat boat)`). Another one takes a conversion away: the union would convert a `Boat` to an `AmphibiousCar` implicitly, so the compiler would pick the wrong overload, or the wrong type for `flag ? amphibian : boat`.
 
 Five patches are for generic code. One finds the `T` of an embedded `Crate<int>`, one accepts a type for a `where T : Boat`, one converts a `List<AmphibiousCar>` to an `IEnumerable<Boat>`, and two accept the name of a method that takes or returns a base (`amphibians.ForEach(Moor)`). All but the first need the weaver, so they only work in projects with the symbol `MULTIPLE_INHERITANCE_GENERICS`, which the targets define, and for libraries with the assembly attribute that the targets add.
 
 The compiler asks these questions for every type test, so `TypeRelations` has an index of the types with several bases. Don't loop over all of them for a question: a project with 600 such types took a minute to build that way.
 
-Three more patches are for overrides of embedded bases. They accept the `override`, turn `base.WriteLine(…)` into a call to the embedded base, and show the original member (`TextWriter.WriteLine`) for hover, Go to Definition and Find References.
+Four more patches are for overrides of embedded bases. They accept the `override`, give an override of a generic method the constraints of the original, turn `base.WriteLine(…)` into a call to the embedded base, and show the original member (`TextWriter.WriteLine`) for hover, Go to Definition and Find References.
 
 Patches work best in a fresh process. When .NET optimizes code that runs often, it copies small methods into the methods that call them, and there a patch no longer reaches them. Two builds of a large project were enough for that. So the targets give projects with the extension a compiler server of their own (`SharedCompilationId`), where the extension is loaded from the start. `dotnet build-server shutdown` doesn't stop that server. It ends by itself after ten minutes without work.
 
-It's all or nothing: if anything it needs is missing from the compiler, nothing is patched. An error inside a patch also falls back to the normal rules. Projects that turn the extension off get the normal rules even when they share a compiler server or an IDE with projects that use it.
+It's all or nothing: if anything it needs is missing from the compiler, nothing is patched, and warning MI0010 names what's missing. An error inside a patch also falls back to the normal rules. Projects that turn the extension off get the normal rules even when they share a compiler server or an IDE with projects that use it.
 
 Harmony is embedded in two builds, one for .NET 8 and later and one for Visual Studio's own .NET Framework process. It's a release candidate (3.0.0-rc.10), the first version that supports .NET 11.
 

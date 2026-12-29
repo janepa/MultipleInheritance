@@ -12,6 +12,10 @@ internal static partial class TypeEmitter
 {
     private sealed partial class Builder
     {
+        private const string Hidden = "[global::System.Diagnostics.DebuggerBrowsable(global::System.Diagnostics.DebuggerBrowsableState.Never)]";
+
+        private const string EditorHidden = "[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]";
+
         private string HintName()
         {
             string name = _target.ToDisplayString(KeyFormat.WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted));
@@ -46,7 +50,7 @@ internal static partial class TypeEmitter
                 builder.Append('-').Append(hash.ToString("x8", CultureInfo.InvariantCulture));
             }
 
-            return builder.Append(".Inherits.g.cs").ToString();
+            return builder.Append(SharedNames.GeneratedFileSuffix).ToString();
         }
 
         /// <summary>Whether the type, or a type or namespace it is in, has a sibling whose name differs only in case (<c>Boat</c> and <c>BOAT</c>).</summary>
@@ -99,7 +103,7 @@ internal static partial class TypeEmitter
             // judges that one itself until then.
             foreach (string id in _checkedOverrides)
             {
-                w.Line(CheckedOverrideMarker + id);
+                w.Line(SharedNames.CheckedOverrideMarker + id);
             }
 
             // Bases from the base list get their attribute here, so the compiler extension, the IL weaver,
@@ -115,7 +119,7 @@ internal static partial class TypeEmitter
             }
 
             // The interfaces that 'base.Member(…)' calls to overridden members of embedded bases bind to.
-            string baseCalls = string.Concat(bases.Where(b => b.IsOverridden || b.HiddenMembers.Count > 0).Select(b => $", {TargetSelfName}.{b.BaseCallsName}"));
+            string baseCalls = string.Concat(bases.Where(b => b.HasBaseCalls).Select(b => $", {TargetSelfName}.{b.BaseCallsName}"));
             baseCalls += string.Concat(_addedInterfaces.Select(i => ", " + i.ToDisplayString(KeyFormat)));
             if (_unions)
             {
@@ -168,6 +172,12 @@ internal static partial class TypeEmitter
 
         private void EmitBody(CodeWriter w, List<BaseInfo> bases, List<Candidate> forwarded, MemberSet existing, List<INamedTypeSymbol> cases)
         {
+            // The methods below ask for these.
+            _forwardsTests = forwarded.Any(c => IsXunitTest(c.Symbol));
+            _forwardedNames.UnionWith(forwarded.Select(c => c.Name));
+            string? indexerName = IndexerName(forwarded, existing);
+            _targetIndexerName = indexerName ?? _target.GetMembers().FirstOrDefault(m => m is IPropertySymbol { IsIndexer: true, ExplicitInterfaceImplementations.IsEmpty: true })?.MetadataName ?? "Item";
+
             // Storage: one embedded instance per base.
             foreach (BaseInfo b in bases)
             {
@@ -179,7 +189,7 @@ internal static partial class TypeEmitter
 
                 // Not in a class: a copy of the object gets a copy of the base (see EmitCopyBases).
                 bool readOnlyField = IsReadOnlyField(b);
-                w.Line("[global::System.Diagnostics.DebuggerBrowsable(global::System.Diagnostics.DebuggerBrowsableState.Never)]");
+                w.Line(Hidden);
                 string initializer = b.InitializerExpression is null ? "" : " = " + (b.HasSubclass ? $"{b.NewMethodName}(null!)" : b.InitializerExpression);
 
                 // Nullable, so that C# doesn't tell the user about a field they can't see (CS8618) next to MI0005.
@@ -187,19 +197,15 @@ internal static partial class TypeEmitter
                 w.Line();
                 if (b.HasSubclass)
                 {
-                    EmitNewBase(w, b, forwarded, existing);
+                    EmitNewBase(w, b);
                 }
             }
 
-            _forwardsTests = forwarded.Any(c => IsXunitTest(c.Symbol));
-            _forwardedNames.UnionWith(forwarded.Select(c => c.Name));
             EmitGenericBases(w, bases);
-            EmitConstructors(w, bases, existing);
+            EmitConstructors(w, bases);
             EmitAccessors(w, bases);
             EmitConversions(w, bases, cases);
 
-            string? indexerName = IndexerName(forwarded, existing);
-            _targetIndexerName = indexerName ?? _target.GetMembers().FirstOrDefault(m => m is IPropertySymbol { IsIndexer: true, ExplicitInterfaceImplementations.IsEmpty: true })?.MetadataName ?? "Item";
             foreach (Candidate candidate in forwarded)
             {
                 _ct.ThrowIfCancellationRequested();
@@ -214,6 +220,8 @@ internal static partial class TypeEmitter
             EmitOverrideTypes(w, bases);
             EmitTryGetBase(w, bases);
             EmitRegisterBases(w, bases);
+
+            // After everything that writes an event, because these two write what is needed for the relays used there.
             EmitCopyBases(w, bases);
             EmitRelays(w);
             if (_unions)
@@ -224,7 +232,7 @@ internal static partial class TypeEmitter
 
         /// <summary>
         /// Names the bases that mention a type parameter (<c>Stack&lt;T&gt;</c>), which no <c>[Inherits&lt;T&gt;]</c> can:
-        /// see <see cref="DeclaredBases.GenericBasesName"/>.
+        /// see <see cref="SharedNames.GenericBasesInterface"/>.
         /// </summary>
         private static void EmitGenericBases(CodeWriter w, List<BaseInfo> bases)
         {
@@ -236,7 +244,7 @@ internal static partial class TypeEmitter
 
             w.Line("/// <summary>Tells the compiler and other assemblies the generic bases. Not meant to be used.</summary>");
             w.Line(EditorHidden);
-            w.Line("private interface " + DeclaredBases.GenericBasesName);
+            w.Line("private interface " + SharedNames.GenericBasesInterface);
             w.Open();
             w.Line("void List(" + string.Join(", ", generic.Select(b => $"{b.Type.ToDisplayString(KeyFormat)} {b.FieldName}")) + ");");
             w.Close();
@@ -255,8 +263,8 @@ internal static partial class TypeEmitter
                 return;
             }
 
-            w.Line("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
-            w.Line("private void " + RegisterBasesMethodName + "()");
+            w.Line(EditorHidden);
+            w.Line("private void " + SharedNames.RegisterBasesMethod + "()");
             w.Open();
             foreach (BaseInfo b in bases.Where(b => b.HasOwner))
             {
@@ -273,7 +281,7 @@ internal static partial class TypeEmitter
             }
 
             w.Line(EditorHidden);
-            w.Line("private void " + LinkBasesMethodName + "()");
+            w.Line("private void " + SharedNames.LinkBasesMethod + "()");
             w.Open();
             foreach (BaseInfo b in stored)
             {
@@ -307,7 +315,7 @@ internal static partial class TypeEmitter
                     return;
                 }
 
-                w.Line($"void {InterfaceName}.CopyBases(object original) => this.{CopyBasesMethodName}(({self})original);");
+                w.Line($"void {InterfaceName}.CopyBases(object original) => this.{SharedNames.CopyBasesMethod}(({self})original);");
                 w.Line();
                 EmitCopyOwnBases(w, bases);
                 return;
@@ -324,7 +332,7 @@ internal static partial class TypeEmitter
                 w.Line("base." + CopyAllBasesMethodName + "(original);");
             }
 
-            w.Line($"this.{CopyBasesMethodName}(({self})original);");
+            w.Line($"this.{SharedNames.CopyBasesMethod}(({self})original);");
             w.Close();
             w.Line();
             EmitCopyOwnBases(w, bases);
@@ -333,7 +341,7 @@ internal static partial class TypeEmitter
         private void EmitCopyOwnBases(CodeWriter w, List<BaseInfo> bases)
         {
             w.Line(EditorHidden);
-            w.Line($"private void {CopyBasesMethodName}({TargetSelfName} original)");
+            w.Line($"private void {SharedNames.CopyBasesMethod}({TargetSelfName} original)");
             w.Open();
             foreach (BaseInfo b in bases.Where(b => !b.IsValueType || HoldsClassBase(b.Type)))
             {
@@ -437,7 +445,7 @@ internal static partial class TypeEmitter
 
             string modifiers = (_targetIsStruct || _target.IsSealed ? "private " : "protected ") + (inherited ? "new " : "");
             w.Line("/// <summary>Finds an embedded base of <paramref name=\"type\"/>. Used by the runtime; not meant to be called.</summary>");
-            w.Line("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
+            w.Line(EditorHidden);
             w.Line($"{modifiers}{(_targetIsStruct ? "readonly " : "")}bool {TryGetBaseMethodName}{Parameters}");
             w.Open();
             w.Line("object? candidate;");

@@ -39,14 +39,14 @@ public sealed class LiveDiagnosticsAnalyzer : DiagnosticAnalyzer
 
         context.RegisterCompilationStartAction(start =>
         {
-            if (start.Compilation.GetTypeByMetadataName(InheritsGenerator.InheritsAttributeMetadataName) is null)
+            if (start.Compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute) is null)
             {
                 return;
             }
 
             // What the generator saw: the code without its own output.
             var written = new Lazy<Compilation>(
-                () => start.Compilation.RemoveSyntaxTrees(start.Compilation.SyntaxTrees.Where(t => t.FilePath.EndsWith(".Inherits.g.cs", StringComparison.Ordinal))),
+                () => start.Compilation.RemoveSyntaxTrees(start.Compilation.SyntaxTrees.Where(t => t.FilePath.EndsWith(SharedNames.GeneratedFileSuffix, StringComparison.Ordinal))),
                 LazyThreadSafetyMode.ExecutionAndPublication);
             start.RegisterSyntaxNodeAction(
                 node =>

@@ -21,14 +21,7 @@ internal static partial class TypeEmitter
     private const string JsonIgnoreAttributeName = "System.Text.Json.Serialization.JsonIgnoreAttribute";
     private const string IgnoreDataMemberAttributeName = "System.Runtime.Serialization.IgnoreDataMemberAttribute";
     private const string InheritanceJsonConverterName = "MultipleInheritance.InheritanceJsonConverter";
-    internal const string RegisterBasesMethodName = "__RegisterBases";
-
-    /// <summary>Registers the bases that exist from the start. The IL weaver calls it as soon as a constructor has stored them.</summary>
-    private const string LinkBasesMethodName = "__LinkBases";
     private const string TryGetBaseMethodName = "__TryGetBase";
-
-    /// <summary>Copies the bases a type embeds itself. The IL weaver has a record's copy constructor call it.</summary>
-    private const string CopyBasesMethodName = "__CopyBases";
     private const string CopyAllBasesMethodName = "__CopyAllBases";
     private const string MaybeNullWhenFalse = "[global::System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] ";
 
@@ -39,24 +32,6 @@ internal static partial class TypeEmitter
 
     private static readonly SymbolDisplayFormat MessageFormat = SymbolDisplayFormat.CSharpErrorMessageFormat;
 
-    // Attributes copied from a base member to its forwarder: nullable-analysis and caller-info
-    // attributes (the forwarder would otherwise produce bogus warnings or wrong caller info) and
-    // trimming/AOT requirements (so they keep propagating to callers).
-    private static readonly HashSet<string> ExcludedCodeAnalysisAttributes =
-    [
-        with(StringComparer.Ordinal),
-        "UnscopedRefAttribute",
-        "SetsRequiredMembersAttribute", "SuppressMessageAttribute", "UnconditionalSuppressMessageAttribute",
-        "FeatureGuardAttribute", "FeatureSwitchDefinitionAttribute",
-    ];
-
-    private static readonly HashSet<string> CopiedCompilerServicesAttributes =
-    [
-        with(StringComparer.Ordinal),
-        "CallerMemberNameAttribute", "CallerFilePathAttribute", "CallerLineNumberAttribute", "CallerArgumentExpressionAttribute",
-        "InterpolatedStringHandlerArgumentAttribute",
-    ];
-
     /// <summary>A class or struct with <c>[Inherits&lt;T&gt;]</c>.</summary>
     public static GenerationResult Generate(SyntaxNode node, SemanticModel model, CancellationToken ct)
     {
@@ -66,7 +41,7 @@ internal static partial class TypeEmitter
         }
 
         Compilation compilation = model.Compilation;
-        INamedTypeSymbol? inheritsAttribute = compilation.GetTypeByMetadataName(InheritsGenerator.InheritsAttributeMetadataName);
+        INamedTypeSymbol? inheritsAttribute = compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute);
         if (inheritsAttribute is null)
         {
             return GenerationResult.None;
@@ -114,7 +89,7 @@ internal static partial class TypeEmitter
         }
 
         Compilation compilation = model.Compilation;
-        INamedTypeSymbol? inheritsAttribute = compilation.GetTypeByMetadataName(InheritsGenerator.InheritsAttributeMetadataName);
+        INamedTypeSymbol? inheritsAttribute = compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute);
         if (inheritsAttribute is null
             || target.GetAttributes().Any(a => (a.AttributeClass?.OriginalDefinition).IsSameAs(inheritsAttribute)))
         {

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
@@ -75,122 +76,93 @@ public sealed class TypeTestSuppressor : DiagnosticSuppressor
 
     public override void ReportSuppressions(SuppressionAnalysisContext context)
     {
-        if (context.Compilation.GetTypeByMetadataName(InheritsGenerator.InheritsAttributeMetadataName) is null)
+        if (context.Compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute) is null)
         {
             return;
         }
 
-        HashSet<ITypeSymbol>? embedded = null;
-        List<HashSet<ITypeSymbol>>? together = null;
+        var embedded = new Lazy<HashSet<ITypeSymbol>>(() => EmbeddedTypes(context.Compilation));
+        var together = new Lazy<List<HashSet<ITypeSymbol>>>(() => [.. TypesOf(context.Compilation).Select(AlwaysTypes).Where(t => t.Count > 0)]);
         foreach (Diagnostic diagnostic in context.ReportedDiagnostics)
         {
-            SyntaxTree? tree = diagnostic.Location.SourceTree;
-            if (tree is null)
+            if (diagnostic.Location.SourceTree is not { } tree)
             {
                 continue;
             }
 
             SyntaxNode node = tree.GetRoot(context.CancellationToken).FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
             SemanticModel model = context.GetSemanticModel(tree);
-            if (diagnostic.Id == "CS0184")
+            bool isWrong = diagnostic.Id switch
             {
-                if (node.FirstAncestorOrSelf<BinaryExpressionSyntax>(b => b.IsKind(SyntaxKind.IsExpression)) is { } isExpression
-                    && IsPossibleDowncast(isExpression, model, context))
-                {
-                    context.ReportSuppression(Suppression.Create(Downcast, diagnostic));
-                }
-
-                continue;
-            }
-
-            if (diagnostic.Id == "IDE0004")
+                "CS8509" or "IDE0072" => IsExhaustiveExpression(node, model, context),
+                "IDE0010" => IsExhaustiveStatement(node, model, context),
+                "CS0184" => IsPossibleTest(node, model, context),
+                "IDE0004" => IsPossibleCast(node, model, context),
+                "CA1852" => DeclaredType(node, model, context) is { } type && embedded.Value.Contains(type),
+                "CS0282" => DeclaredType(node, model, context) is { } type && DeclaredBases.Of(type).Any() && !HasFieldsInSeveralDeclarations(type),
+                "CA2021" => IsPossibleSequence(node, model, together, context),
+                _ => false,
+            };
+            if (isWrong)
             {
-                if (node.FirstAncestorOrSelf<CastExpressionSyntax>() is { } cast
-                    && IsPossibleDowncast(
-                        model.GetTypeInfo(cast.Expression, context.CancellationToken).Type,
-                        model.GetTypeInfo(cast.Type, context.CancellationToken).Type))
-                {
-                    context.ReportSuppression(Suppression.Create(ExplicitDowncast, diagnostic));
-                }
-
-                continue;
-            }
-
-            if (diagnostic.Id == "IDE0010")
-            {
-                if (node.FirstAncestorOrSelf<SwitchStatementSyntax>() is { } statement
-                    && IsExhaustive(
-                        statement.Expression,
-                        statement.Sections.SelectMany(s => s.Labels).Select(l => l switch
-                        {
-                            CasePatternSwitchLabelSyntax { WhenClause: null } p => p.Pattern,
-                            // 'case Car:' is parsed as a constant.
-                            CaseSwitchLabelSyntax c => (SyntaxNode)c.Value,
-                            _ => null,
-                        }),
-                        model,
-                        context))
-                {
-                    context.ReportSuppression(Suppression.Create(PopulatedStatement, diagnostic));
-                }
-
-                continue;
-            }
-
-            if (diagnostic.Id == "CS0282")
-            {
-                if (node.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } partial
-                    && model.GetDeclaredSymbol(partial, context.CancellationToken) is { } target
-                    && DeclaredBases.Of(target).Any()
-                    && !HasFieldsInSeveralDeclarations(target))
-                {
-                    context.ReportSuppression(Suppression.Create(FieldOrder, diagnostic));
-                }
-
-                continue;
-            }
-
-            if (diagnostic.Id == "CA1852")
-            {
-                if (node.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } declaration
-                    && model.GetDeclaredSymbol(declaration, context.CancellationToken) is { } type
-                    && (embedded ??= EmbeddedTypes(context.Compilation)).Contains(type))
-                {
-                    context.ReportSuppression(Suppression.Create(Inherited, diagnostic));
-                }
-
-                continue;
-            }
-
-            if (diagnostic.Id == "CA2021")
-            {
-                if (node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is { } call
-                    && model.GetSymbolInfo(call, context.CancellationToken).Symbol is IMethodSymbol { TypeArguments: { Length: 1 } arguments }
-                    && ElementType(call, model, context) is { } element
-                    && new[] { arguments[0], element }.OfType<INamedTypeSymbol>().Select(AlwaysTypes)
-                        .Concat(together ??= [.. TypesOf(context.Compilation).Select(AlwaysTypes).Where(t => t.Count > 0)])
-                        .Any(t => t.Contains(arguments[0]) && t.Contains(element)))
-                {
-                    context.ReportSuppression(Suppression.Create(Sequence, diagnostic));
-                }
-
-                continue;
-            }
-
-            if (node.FirstAncestorOrSelf<SwitchExpressionSyntax>() is { } switchExpression
-                && IsExhaustive(switchExpression.GoverningExpression, switchExpression.Arms.Select(a => a.WhenClause is null ? a.Pattern : null), model, context))
-            {
-                context.ReportSuppression(Suppression.Create(diagnostic.Id == "IDE0072" ? PopulatedExpression : Exhaustive, diagnostic));
+                context.ReportSuppression(Suppression.Create(SupportedSuppressions.First(s => s.SuppressedDiagnosticId == diagnostic.Id), diagnostic));
             }
         }
     }
+
+    private static bool IsExhaustiveExpression(SyntaxNode node, SemanticModel model, SuppressionAnalysisContext context) =>
+        node.FirstAncestorOrSelf<SwitchExpressionSyntax>() is { } expression
+        && IsExhaustive(expression.GoverningExpression, expression.Arms.Select(a => a.WhenClause is null ? a.Pattern : null), model, context);
+
+    private static bool IsExhaustiveStatement(SyntaxNode node, SemanticModel model, SuppressionAnalysisContext context) =>
+        node.FirstAncestorOrSelf<SwitchStatementSyntax>() is { } statement
+        && IsExhaustive(
+            statement.Expression,
+            statement.Sections.SelectMany(s => s.Labels).Select(l => l switch
+            {
+                CasePatternSwitchLabelSyntax { WhenClause: null } p => p.Pattern,
+                // 'case Car:' is parsed as a constant.
+                CaseSwitchLabelSyntax c => (SyntaxNode)c.Value,
+                _ => null,
+            }),
+            model,
+            context);
+
+    /// <summary><c>x is Derived</c> where x's static type is a class that Derived inherits through its bases.</summary>
+    private static bool IsPossibleTest(SyntaxNode node, SemanticModel model, SuppressionAnalysisContext context) =>
+        node.FirstAncestorOrSelf<BinaryExpressionSyntax>(b => b.IsKind(SyntaxKind.IsExpression)) is { } test
+        && IsPossibleDowncast(test.Left, test.Right, model, context);
+
+    /// <summary>The same for <c>(Derived)x</c>.</summary>
+    private static bool IsPossibleCast(SyntaxNode node, SemanticModel model, SuppressionAnalysisContext context) =>
+        node.FirstAncestorOrSelf<CastExpressionSyntax>() is { } cast
+        && IsPossibleDowncast(cast.Expression, cast.Type, model, context);
+
+    private static bool IsPossibleDowncast(ExpressionSyntax value, ExpressionSyntax type, SemanticModel model, SuppressionAnalysisContext context) =>
+        model.GetTypeInfo(value, context.CancellationToken).Type is { TypeKind: TypeKind.Class } source
+        && model.GetTypeInfo(type, context.CancellationToken).Type is INamedTypeSymbol { TypeKind: TypeKind.Class } derived
+        && AlwaysTypes(derived).Contains(source.WithNullableAnnotation(NullableAnnotation.NotAnnotated));
+
+    /// <summary>Whether one object can be of both types of <c>cars.OfType&lt;Boat&gt;()</c>.</summary>
+    /// <param name="together">For each type with several bases, all that it is.</param>
+    private static bool IsPossibleSequence(
+        SyntaxNode node, SemanticModel model, Lazy<List<HashSet<ITypeSymbol>>> together, SuppressionAnalysisContext context) =>
+        node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is { } call
+        && model.GetSymbolInfo(call, context.CancellationToken).Symbol is IMethodSymbol { TypeArguments: { Length: 1 } arguments }
+        && ElementType(call, model, context) is { } element
+        && new[] { arguments[0], element }.OfType<INamedTypeSymbol>().Select(AlwaysTypes)
+            .Concat(together.Value)
+            .Any(t => t.Contains(arguments[0]) && t.Contains(element));
+
+    private static INamedTypeSymbol? DeclaredType(SyntaxNode node, SemanticModel model, SuppressionAnalysisContext context) =>
+        node.FirstAncestorOrSelf<TypeDeclarationSyntax>() is { } declaration ? model.GetDeclaredSymbol(declaration, context.CancellationToken) : null;
 
     /// <summary>Whether the user's own declarations of the struct have this problem too.</summary>
     private static bool HasFieldsInSeveralDeclarations(INamedTypeSymbol type) =>
         type.GetMembers().OfType<IFieldSymbol>()
             .Where(f => !f.IsStatic && !f.IsConst)
             .Select(f => (f.AssociatedSymbol ?? f).DeclaringSyntaxReferences.FirstOrDefault())
-            .Where(r => r is not null && !r.SyntaxTree.FilePath.EndsWith(".Inherits.g.cs", System.StringComparison.Ordinal))
+            .Where(r => r is not null && !r.SyntaxTree.FilePath.EndsWith(SharedNames.GeneratedFileSuffix, StringComparison.Ordinal))
             .Select(r => r!.GetSyntax().FirstAncestorOrSelf<TypeDeclarationSyntax>())
             .Distinct()
             .Skip(1)
@@ -229,17 +201,6 @@ public sealed class TypeTestSuppressor : DiagnosticSuppressor
                 .FirstOrDefault(i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0];
     }
 
-    /// <summary><c>x is Derived</c> where x's static type is a class that Derived inherits through its bases.</summary>
-    internal static bool IsPossibleDowncast(BinaryExpressionSyntax isExpression, SemanticModel model, SuppressionAnalysisContext context) =>
-        IsPossibleDowncast(
-            model.GetTypeInfo(isExpression.Left, context.CancellationToken).Type,
-            model.GetTypeInfo(isExpression.Right, context.CancellationToken).Type);
-
-    internal static bool IsPossibleDowncast(ITypeSymbol? source, ITypeSymbol? target) =>
-        source is { TypeKind: TypeKind.Class }
-            && target is INamedTypeSymbol { TypeKind: TypeKind.Class } derived
-            && AlwaysTypes(derived).Contains(source.WithNullableAnnotation(NullableAnnotation.NotAnnotated));
-
     /// <param name="tests">The patterns of the arms without a condition, or type names; null is skipped.</param>
     private static bool IsExhaustive(ExpressionSyntax switched, IEnumerable<SyntaxNode?> tests, SemanticModel model, SuppressionAnalysisContext context)
     {
@@ -252,14 +213,9 @@ public sealed class TypeTestSuppressor : DiagnosticSuppressor
             rewritten = true;
         }
 
-        if (model.GetTypeInfo(governing, context.CancellationToken).Type is not INamedTypeSymbol type)
+        if (model.GetTypeInfo(governing, context.CancellationToken).Type?.WithoutNullable is not INamedTypeSymbol type)
         {
             return false;
-        }
-
-        if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
-        {
-            type = (INamedTypeSymbol)type.TypeArguments[0];
         }
 
         HashSet<ITypeSymbol> always = AlwaysTypes(type);
@@ -297,34 +253,8 @@ public sealed class TypeTestSuppressor : DiagnosticSuppressor
     }
 
     /// <summary>Every type a non-null instance of a multiple-inheritance type passes a type test for.</summary>
-    private static HashSet<ITypeSymbol> AlwaysTypes(INamedTypeSymbol type)
-    {
-        var result = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-        if (!DeclaredBases.OfHierarchy(type).Any())
-        {
-            return result;
-        }
-
-        var pending = new Queue<ITypeSymbol>([type]);
-        while (pending.Count > 0)
-        {
-            ITypeSymbol current = pending.Dequeue();
-            if (!result.Add(current))
-            {
-                continue;
-            }
-
-            result.UnionWith(current.BaseTypes);
-
-            result.UnionWith(current.AllInterfaces);
-            foreach (INamedTypeSymbol baseType in DeclaredBases.OfHierarchy(current))
-            {
-                pending.Enqueue(baseType);
-            }
-        }
-
-        return result;
-    }
+    private static HashSet<ITypeSymbol> AlwaysTypes(INamedTypeSymbol type) =>
+        DeclaredBases.OfHierarchy(type).Any() ? DeclaredBases.AllTypesOf(type) : [];
 
     private static IEnumerable<PatternSyntax> Alternatives(PatternSyntax pattern) => pattern switch
     {
@@ -338,7 +268,7 @@ public sealed class TypeTestSuppressor : DiagnosticSuppressor
         pattern is RecursivePatternSyntax { Type: null, PositionalPatternClause: null, PropertyPatternClause.Subpatterns.Count: 1 } recursive
             && recursive.PropertyPatternClause!.Subpatterns[0] is var subpattern
             && subpattern.ExpressionColon?.Expression is { } path
-            && path.ToString().Replace(" ", "").EndsWith("Value", System.StringComparison.Ordinal)
+            && path.ToString().Replace(" ", "").EndsWith("Value", StringComparison.Ordinal)
             ? subpattern.Pattern
             : null;
 

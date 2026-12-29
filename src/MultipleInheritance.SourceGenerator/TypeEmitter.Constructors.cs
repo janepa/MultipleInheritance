@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -57,16 +58,17 @@ internal static partial class TypeEmitter
             }
         }
 
-        private void EmitConstructors(CodeWriter w, List<BaseInfo> bases, MemberSet existing)
+        private void EmitConstructors(CodeWriter w, List<BaseInfo> bases)
         {
             IMethodSymbol? primary = PrimaryConstructor();
             List<IMethodSymbol> explicitConstructors = _target.InstanceConstructors.Where(c => !c.IsImplicitlyDeclared).ToList();
+            HashSet<string> declared = [with(StringComparer.Ordinal), .. explicitConstructors.Select(c => ConstructorSignature([], c.Parameters))];
             if (primary is null && RealBaseNeedsArguments())
             {
                 // Without a constructor of its own, the type gets C#'s error for that (CS7036), as with only this base class.
                 if (explicitConstructors.Count > 0)
                 {
-                    EmitConstructorsWithArguments(w, bases, explicitConstructors);
+                    EmitConstructorsWithArguments(w, bases, declared);
                 }
 
                 return;
@@ -74,77 +76,27 @@ internal static partial class TypeEmitter
 
             // A base with overrides is always the generated subclass, so it is only passed in if the type can't create it.
             List<BaseInfo> passed = bases.Where(b => !b.IsAlwaysSubclass).ToList();
-            List<string> parameterTypes = passed.Select(b => b.Type.ToDisplayString(KeyFormat)).ToList();
-            if (primary is not null)
+            ImmutableArray<IParameterSymbol> primaryParameters = primary?.Parameters ?? [];
+            if (passed.Count > 0 && !declared.Contains(ConstructorSignature(passed, primaryParameters)))
             {
-                parameterTypes.AddRange(primary.Parameters.Select(p => p.Type.ToDisplayString(KeyFormat)));
+                EmitBaseConstructor(
+                    w, "Creates an instance from explicit base instances (the multiple-inheritance equivalent of <c>: base(...)</c>).",
+                    ConstructorAccess(passed, []), passed, primaryParameters, primary is null ? null : "this");
             }
-
-            bool userDeclaredSameSignature = explicitConstructors.Any(c =>
-                c.Parameters.Select(p => p.Type.ToDisplayString(KeyFormat)).SequenceEqual(parameterTypes));
-
-            string access = ConstructorAccess(passed, []);
-            if (passed.Count > 0 && !userDeclaredSameSignature)
-            {
-                var parameters = passed.Select(BaseParameter).ToList();
-                string initializer = "";
-                if (primary is not null)
-                {
-                    parameters.AddRange(primary.Parameters.Select(FormatParameter));
-                    initializer = $" : this({string.Join(", ", primary.Parameters.Select(p => FormatArgument(p)))})";
-                }
-
-                w.Line("/// <summary>Creates an instance from explicit base instances (the multiple-inheritance equivalent of <c>: base(...)</c>).</summary>");
-                w.Line($"{access} {Escape(_target.Name)}({string.Join(", ", parameters)}){initializer}");
-                w.Open();
-                foreach (BaseInfo b in passed)
-                {
-                    string value = Escape(b.ParameterName);
-                    if (!b.IsValueType)
-                    {
-                        value += $" ?? throw new global::System.ArgumentNullException(nameof({Escape(b.ParameterName)}))";
-                    }
-
-                    w.Line($"this.{b.FieldName} = {value};");
-                }
-
-                w.Close();
-                w.Line();
-            }
-
-            bool allDefault = bases.All(b => b.HasDefaultInitializer);
-            bool hasParameterless = explicitConstructors.Any(c => c.Parameters.Length == 0);
-            bool emitParameterless = _targetIsStruct
-                ? !hasParameterless && primary is null && allDefault
-                : explicitConstructors.Count == 0 && primary is null && allDefault;
 
             // Some bases have no default: a constructor that takes only those, and the others keep their defaults.
             List<BaseInfo> required = bases.Where(b => !b.HasDefaultInitializer).ToList();
-            List<string> requiredTypes = required.Select(b => b.Type.ToDisplayString(KeyFormat)).ToList();
             if (required.Count > 0 && required.Count < bases.Count && primary is null
                 && (_targetIsStruct || explicitConstructors.Count == 0)
-                && !explicitConstructors.Any(c => c.Parameters.Select(p => p.Type.ToDisplayString(KeyFormat)).SequenceEqual(requiredTypes)))
+                && !declared.Contains(ConstructorSignature(required, [])))
             {
-                string requiredAccess = ConstructorAccess(required, []);
-                w.Line("/// <summary>Creates an instance from the bases that have no default value; the other bases are default-constructed.</summary>");
-                w.Line($"{requiredAccess} {Escape(_target.Name)}({string.Join(", ", required.Select(BaseParameter))})");
-                w.Open();
-                foreach (BaseInfo b in required)
-                {
-                    string value = Escape(b.ParameterName);
-                    if (!b.IsValueType)
-                    {
-                        value += $" ?? throw new global::System.ArgumentNullException(nameof({Escape(b.ParameterName)}))";
-                    }
-
-                    w.Line($"this.{b.FieldName} = {value};");
-                }
-
-                w.Close();
-                w.Line();
+                EmitBaseConstructor(
+                    w, "Creates an instance from the bases that have no default value; the other bases are default-constructed.",
+                    ConstructorAccess(required, []), required, [], null);
             }
 
-            if (emitParameterless)
+            bool hasParameterless = explicitConstructors.Any(c => c.Parameters.Length == 0);
+            if (required.Count == 0 && primary is null && (_targetIsStruct ? !hasParameterless : explicitConstructors.Count == 0))
             {
                 string parameterlessAccess = _target.IsAbstract ? "protected" : "public";
                 w.Line("/// <summary>Creates an instance whose bases are default-constructed.</summary>");
@@ -154,6 +106,31 @@ internal static partial class TypeEmitter
                 w.Line();
             }
         }
+
+        /// <summary>A constructor that takes <paramref name="passed"/> and stores them, and passes <paramref name="others"/> on.</summary>
+        /// <param name="chained"><c>this</c> or <c>base</c>, whose constructor gets the others; null if it calls none.</param>
+        private void EmitBaseConstructor(
+            CodeWriter w, string summary, string access, List<BaseInfo> passed, ImmutableArray<IParameterSymbol> others, string? chained)
+        {
+            string parameters = string.Join(", ", passed.Select(BaseParameter).Concat(others.Select(FormatParameter)));
+            string initializer = chained is null ? "" : $" : {chained}({string.Join(", ", others.Select(p => FormatArgument(p)))})";
+            w.Line($"/// <summary>{summary}</summary>");
+            w.Line($"{access} {Escape(_target.Name)}({parameters}){initializer}");
+            w.Open();
+            foreach (BaseInfo b in passed)
+            {
+                string value = Escape(b.ParameterName);
+                w.Line($"this.{b.FieldName} = {value}"
+                    + (b.IsValueType ? "" : $" ?? throw new global::System.ArgumentNullException(nameof({value}))") + ";");
+            }
+
+            w.Close();
+            w.Line();
+        }
+
+        /// <summary>What tells a constructor with these parameters from another one.</summary>
+        private static string ConstructorSignature(IEnumerable<BaseInfo> passed, IEnumerable<IParameterSymbol> others) =>
+            string.Join("|", passed.Select(b => (ITypeSymbol)b.Type).Concat(others.Select(p => p.Type)).Select(t => t.ToDisplayString(KeyFormat)));
 
         /// <summary>
         /// The accessibility of a generated constructor that takes bases. A framework that creates the objects itself and
@@ -209,24 +186,17 @@ internal static partial class TypeEmitter
         private bool _forwardsTests;
 
         private static bool IsXunitTest(ISymbol member) =>
-            member is IMethodSymbol { MethodKind: MethodKind.Ordinary } method && method.GetAttributes().Any(a =>
-            {
-                for (INamedTypeSymbol? type = a.AttributeClass; type is not null; type = type.BaseType)
-                {
-                    if (type.Name == "FactAttribute" && type.ContainingNamespace?.ToDisplayString() == "Xunit")
-                    {
-                        return true;
-                    }
-                }
-
-                return a.AttributeClass?.AllInterfaces.Any(i => i.ToDisplayString() == "Xunit.v3.IFactAttribute") == true;
-            });
+            member is IMethodSymbol { MethodKind: MethodKind.Ordinary } method
+            && method.GetAttributes().Any(a => a.AttributeClass is { } attribute
+                && (attribute.SelfAndBaseTypes.Any(t => t.Name == "FactAttribute" && t.ContainingNamespace?.ToDisplayString() == "Xunit")
+                    || attribute.AllInterfaces.Any(i => i.ToDisplayString() == "Xunit.v3.IFactAttribute")));
 
         /// <summary>
         /// For <c>class Camper : Van, Boat</c> with <c>class Van(string model)</c>:
         /// <c>Camper(Boat boat, string model) : base(model)</c>, for each constructor of the real base class.
         /// </summary>
-        private void EmitConstructorsWithArguments(CodeWriter w, List<BaseInfo> bases, List<IMethodSymbol> explicitConstructors)
+        /// <param name="signatures">Those of the constructors that the type has already.</param>
+        private void EmitConstructorsWithArguments(CodeWriter w, List<BaseInfo> bases, HashSet<string> signatures)
         {
             List<BaseInfo> passed = bases.Where(b => !b.IsAlwaysSubclass).ToList();
             if (passed.Count == 0)
@@ -234,33 +204,15 @@ internal static partial class TypeEmitter
                 return;
             }
 
-            HashSet<string> signatures = [with(StringComparer.Ordinal), .. explicitConstructors.Select(c => Signature(c.Parameters.Select(p => p.Type)))];
             foreach (IMethodSymbol constructor in RealBaseConstructors())
             {
-                IEnumerable<ITypeSymbol> types = passed.Select(b => (ITypeSymbol)b.Type).Concat(constructor.Parameters.Select(p => p.Type));
-                if (!signatures.Add(Signature(types)))
+                if (signatures.Add(ConstructorSignature(passed, constructor.Parameters)))
                 {
-                    continue;
+                    EmitBaseConstructor(
+                        w, "Creates an instance from explicit base instances and the arguments of the real base class's constructor.",
+                        ConstructorAccess(passed, constructor.Parameters), passed, constructor.Parameters, "base");
                 }
-
-                string access = ConstructorAccess(passed, constructor.Parameters);
-                w.Line("/// <summary>Creates an instance from explicit base instances and the arguments of the real base class's constructor.</summary>");
-                w.Line($"{access} {Escape(_target.Name)}("
-                    + string.Join(", ", passed.Select(BaseParameter).Concat(constructor.Parameters.Select(FormatParameter)))
-                    + ") : base(" + string.Join(", ", constructor.Parameters.Select(p => FormatArgument(p))) + ")");
-                w.Open();
-                foreach (BaseInfo b in passed)
-                {
-                    string value = Escape(b.ParameterName);
-                    w.Line($"this.{b.FieldName} = {value}"
-                        + (b.IsValueType ? "" : $" ?? throw new global::System.ArgumentNullException(nameof({value}))") + ";");
-                }
-
-                w.Close();
-                w.Line();
             }
-
-            static string Signature(IEnumerable<ITypeSymbol> types) => string.Join("|", types.Select(t => t.ToDisplayString(KeyFormat)));
         }
     }
 }

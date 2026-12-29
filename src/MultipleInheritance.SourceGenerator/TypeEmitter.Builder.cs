@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -34,15 +35,20 @@ internal static partial class TypeEmitter
         // The types whose forwarders are being worked out, outermost first: guards against cycles.
         private readonly HashSet<INamedTypeSymbol> _visiting;
 
+        // What EmbeddedBases found. It's asked for the same types again and again, and has C# bind their base lists.
+        private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _embeddedBases;
+
         public Builder(INamedTypeSymbol target, Compilation compilation, INamedTypeSymbol inherits, bool unions, CancellationToken ct)
-            : this(target, compilation, inherits, unions, ct, [with(SymbolEqualityComparer.Default)])
+            : this(target, compilation, inherits, unions, ct, [with(SymbolEqualityComparer.Default), target.OriginalDefinition], [with(SymbolEqualityComparer.IncludeNullability)])
         {
         }
 
-        private Builder(INamedTypeSymbol target, Compilation compilation, INamedTypeSymbol inherits, bool unions, CancellationToken ct, HashSet<INamedTypeSymbol> visiting)
+        private Builder(
+            INamedTypeSymbol target, Compilation compilation, INamedTypeSymbol inherits, bool unions, CancellationToken ct,
+            HashSet<INamedTypeSymbol> visiting, Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> embeddedBases)
         {
             _visiting = visiting;
-            _visiting.Add(target.OriginalDefinition);
+            _embeddedBases = embeddedBases;
             _target = target;
             _compilation = compilation;
             _inherits = inherits;
@@ -65,24 +71,11 @@ internal static partial class TypeEmitter
 
         public GenerationResult Run(List<BaseEntry> entries)
         {
-            if (!ValidateTarget())
+            if (SelectMembers(entries) is not ({ } bases, { } existing, { } forwarded))
             {
                 return Result(null, null);
             }
 
-            List<BaseInfo> bases = CollectBases(entries);
-            if (bases.Count == 0)
-            {
-                return Result(null, null);
-            }
-
-            _ct.ThrowIfCancellationRequested();
-
-            MemberSet existing = CollectExistingMembers();
-            CollectOverrides(bases, existing);
-            AssignBaseNames(bases, existing);
-            List<Candidate> forwarded = SelectForwardedMembers(bases, existing);
-            SelectInterfaces(bases, forwarded);
             CollectHiddenMembers(bases);
             ReportSharedBaseClasses(bases);
             CheckConstructors(bases);
@@ -95,6 +88,33 @@ internal static partial class TypeEmitter
             string source = Emit(bases, forwarded, existing, cases);
             string hintName = HintName();
             return Result(hintName, source);
+        }
+
+        /// <summary>
+        /// Decides what the target gets from its bases, in steps that each need what the ones before found out. The interfaces
+        /// are in <see cref="_addedInterfaces"/>. Null if the target can't have bases, or none of them can be one.
+        /// </summary>
+        private (List<BaseInfo> Bases, MemberSet Existing, List<Candidate> Forwarded)? SelectMembers(List<BaseEntry> entries)
+        {
+            if (!ValidateTarget())
+            {
+                return null;
+            }
+
+            List<BaseInfo> bases = CollectBases(entries);
+            if (bases.Count == 0)
+            {
+                return null;
+            }
+
+            _ct.ThrowIfCancellationRequested();
+
+            MemberSet existing = CollectExistingMembers();
+            CollectOverrides(bases, existing);
+            PrepareBases(bases, existing);
+            List<Candidate> forwarded = SelectForwardedMembers(bases, existing);
+            SelectInterfaces(bases, forwarded);
+            return (bases, existing, forwarded);
         }
 
         /// <summary>
@@ -141,10 +161,19 @@ internal static partial class TypeEmitter
             }
 
             entries.AddRange(attributes.Select(a => new BaseEntry(a.AttributeClass?.TypeArguments.FirstOrDefault(), null, FromBaseList: false)));
-            var nested = new Builder(type, _compilation, _inherits, _unions, _ct, _visiting);
+            return AskFor(type, nested => nested.FindMembers(entries));
+        }
+
+        /// <summary>
+        /// Asks a builder of its own for another type of this compilation. Until it answers, <see cref="_visiting"/> has the type:
+        /// two types that embed each other would ask for each other without end.
+        /// </summary>
+        private T AskFor<T>(INamedTypeSymbol type, Func<Builder, T> question)
+        {
+            _visiting.Add(type.OriginalDefinition);
             try
             {
-                return nested.FindMembers(entries);
+                return question(new Builder(type, _compilation, _inherits, _unions, _ct, _visiting, _embeddedBases));
             }
             finally
             {
@@ -152,27 +181,18 @@ internal static partial class TypeEmitter
             }
         }
 
+        /// <summary>
+        /// The embedded bases of a type whose generated part isn't visible yet, to ask what it will have from them. None if the
+        /// type is of another project, where the part is visible, or if it's being worked out already.
+        /// </summary>
+        private List<BaseInfo> BasesToAskFor(INamedTypeSymbol type) =>
+            !type.ContainingAssembly.IsSameAs(_compilation.Assembly) || _visiting.Contains(type.OriginalDefinition)
+                ? []
+                : EmbeddedBases(type).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).Select((b, i) => new BaseInfo(b, i)).ToList();
+
         /// <summary>The members <see cref="Run"/> forwards and the interfaces it adds, without emitting anything or reporting diagnostics.</summary>
-        private GeneratedMembers FindMembers(List<BaseEntry> entries)
-        {
-            if (!ValidateTarget())
-            {
-                return GeneratedMembers.None;
-            }
-
-            List<BaseInfo> bases = CollectBases(entries);
-            if (bases.Count == 0)
-            {
-                return GeneratedMembers.None;
-            }
-
-            MemberSet existing = CollectExistingMembers();
-            CollectOverrides(bases, existing);
-            AssignBaseNames(bases, existing);
-            List<Candidate> forwarded = SelectForwardedMembers(bases, existing);
-            SelectInterfaces(bases, forwarded);
-            return new GeneratedMembers(forwarded, _addedInterfaces);
-        }
+        private GeneratedMembers FindMembers(List<BaseEntry> entries) =>
+            SelectMembers(entries) is (_, _, { } forwarded) ? new GeneratedMembers(forwarded, _addedInterfaces) : GeneratedMembers.None;
 
         private GenerationResult Result(string? hintName, string? source) =>
             new(hintName, source, new EquatableArray<DiagnosticInfo>(_diagnostics));

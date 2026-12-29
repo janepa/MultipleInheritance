@@ -14,7 +14,7 @@ internal static partial class TypeEmitter
 
         public int Index { get; } = index;
 
-        public string FieldName { get; } = "__base" + index.ToString(CultureInfo.InvariantCulture);
+        public string FieldName { get; } = SharedNames.BaseFieldPrefix + index.ToString(CultureInfo.InvariantCulture);
 
         public string ParameterName { get; set; } = "";
 
@@ -83,7 +83,7 @@ internal static partial class TypeEmitter
         public bool IsCreatedAsSubclass { get; set; }
 
         /// <summary>The same in a struct, which no base can call back into: the subclass is empty.</summary>
-        public bool IsCreatedAsPlainSubclass { get; set; }
+        public bool IsCreatedAsEmptySubclass { get; set; }
 
         /// <summary>Whether MI0019 already says why the target can't create the base.</summary>
         public bool IsReported { get; set; }
@@ -92,10 +92,10 @@ internal static partial class TypeEmitter
         public string StorageName => IsAlwaysSubclass ? LazyFieldName : FieldName;
 
         /// <summary>Creates the base as a plain object or as the subclass, whichever the object needs. The weaver passes the object.</summary>
-        public string NewMethodName => "__NewBase" + Index.ToString(CultureInfo.InvariantCulture);
+        public string NewMethodName => SharedNames.NewBasePrefix + Index.ToString(CultureInfo.InvariantCulture);
 
         /// <summary>The same with the arguments of one of <see cref="CreatingConstructors"/>. The weaver and MI0015 look for the name.</summary>
-        public string NewFromMethodName => $"{NewMethodName}From";
+        public string NewFromMethodName => NewMethodName + SharedNames.NewBaseFromSuffix;
 
         /// <summary>The base as the subclass, null if it's a plain object.</summary>
         public string SubclassName => "__subclass" + Index.ToString(CultureInfo.InvariantCulture);
@@ -111,6 +111,9 @@ internal static partial class TypeEmitter
         /// one that hides them, or another overload.
         /// </summary>
         public List<Candidate> HiddenMembers { get; } = [];
+
+        /// <summary>Whether the target overrides or hides members of the base, so that <c>base.</c> needs the interface <see cref="BaseCallsName"/>.</summary>
+        public bool HasBaseCalls => IsOverridden || HiddenMembers.Count > 0;
 
         /// <summary>The generated subclass of the base that holds the overrides.</summary>
         public string OverridesName { get; set; } = "";

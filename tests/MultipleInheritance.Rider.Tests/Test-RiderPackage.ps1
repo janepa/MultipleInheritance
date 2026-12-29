@@ -20,7 +20,25 @@ $id = 'org.janepa.multipleinheritance'
 New-Item -ItemType Directory "$work/jar/META-INF", "$work/zip/MultipleInheritance/lib" | Out-Null
 "<idea-plugin><id>$id</id><version>$version</version><idea-version since-build='263' /></idea-plugin>" | Set-Content "$work/jar/META-INF/plugin.xml"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-Add-Type -TypeDefinition 'public static class Zip { public static void Create(string folder, string file) { using (var zip = System.IO.Compression.ZipFile.Open(file, System.IO.Compression.ZipArchiveMode.Create)) foreach (string f in System.IO.Directory.GetFiles(folder, "*", System.IO.SearchOption.AllDirectories)) System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, f, f.Substring(folder.Length + 1).Replace((char)92, (char)47)); } }' -ReferencedAssemblies System.IO.Compression, System.IO.Compression.FileSystem
+# Not Compress-Archive: in Windows PowerShell, it separates folders with '\' instead of '/', and doesn't write a .jar.
+Add-Type -ReferencedAssemblies System.IO.Compression, System.IO.Compression.FileSystem -TypeDefinition @'
+using System.IO;
+using System.IO.Compression;
+
+public static class Zip
+{
+    public static void Create(string folder, string file)
+    {
+        using (var zip = ZipFile.Open(file, ZipArchiveMode.Create))
+        {
+            foreach (string f in Directory.GetFiles(folder, "*", SearchOption.AllDirectories))
+            {
+                ZipFileExtensions.CreateEntryFromFile(zip, f, f.Substring(folder.Length + 1).Replace('\\', '/'));
+            }
+        }
+    }
+}
+'@
 [Zip]::Create((Resolve-Path "$work/jar").Path, "$work/zip/MultipleInheritance/lib/MultipleInheritance.Rider.jar")
 $plugin = Join-Path $work "MultipleInheritance.Rider.$version.zip"
 [Zip]::Create((Resolve-Path "$work/zip").Path, $plugin)

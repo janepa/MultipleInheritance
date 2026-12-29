@@ -18,11 +18,6 @@ namespace MultipleInheritance.Weaver;
 /// </remarks>
 internal sealed partial class GenericCopies(ModuleDefinition module)
 {
-    private const string Suffix = "__Embedded";
-
-    /// <summary>As in the compiler extension, which only accepts such calls into a library with this mark.</summary>
-    private const string GenericsMetadataKey = "MultipleInheritance.Generics";
-
     /// <summary>
     /// The copy of a type, as part of the copy of the root, which is the type itself or one that it's nested in: with
     /// <c>Dock&lt;T&gt;.Berth&lt;U&gt;</c>, a <c>Dock&lt;Boat&gt;.Berth&lt;AmphibiousCar&gt;</c> is a copy inside the original <c>Dock</c>.
@@ -96,7 +91,7 @@ internal sealed partial class GenericCopies(ModuleDefinition module)
     }
 
     private static bool IsGenericsMark(CustomAttribute attribute) =>
-        attribute.AttributeType.Name == "AssemblyMetadataAttribute" && attribute.ConstructorArguments is [{ Value: GenericsMetadataKey }, ..];
+        attribute.AttributeType.Name == "AssemblyMetadataAttribute" && attribute.ConstructorArguments is [{ Value: SharedNames.GenericsMetadataKey }, ..];
 
     private static bool IsVisibleOutside(MethodDefinition method) =>
         method.DeclaringType.IsVisibleOutside && (method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly);
@@ -308,7 +303,7 @@ internal sealed partial class GenericCopies(ModuleDefinition module)
             }
             else if (copy is MethodDefinition method)
             {
-                MethodDefinition original = _methods.Single(m => m.Value == method).Key;
+                MethodDefinition original = _originals[method];
                 if (CopyInLibrary(original) is not null)
                 {
                     // Without an override, the library would run its own method instead.
@@ -378,13 +373,13 @@ internal sealed partial class GenericCopies(ModuleDefinition module)
     {
         for (TypeDefinition? type = member as TypeDefinition ?? member.DeclaringType; type is not null; type = type.DeclaringType)
         {
-            if (type.Name.Split('`')[0].EndsWith(Suffix, StringComparison.Ordinal))
+            if (type.Name.Split('`')[0].EndsWith(SharedNames.CopySuffix, StringComparison.Ordinal))
             {
                 return type;
             }
         }
 
-        return member.Name.EndsWith(Suffix, StringComparison.Ordinal) ? member : null;
+        return member.Name.EndsWith(SharedNames.CopySuffix, StringComparison.Ordinal) ? member : null;
     }
 
     private T Use<T>(T copy)

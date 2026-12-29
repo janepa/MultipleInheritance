@@ -1,10 +1,12 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 namespace MultipleInheritance.Weaver;
 
-/// <summary>Questions about types that Mono.Cecil doesn't answer itself.</summary>
+/// <summary>What Mono.Cecil can't do itself with types, members and method bodies.</summary>
 internal static class CecilExtensions
 {
     extension(TypeReference type)
@@ -53,6 +55,19 @@ internal static class CecilExtensions
                     return type;
             }
         }
+
+        /// <summary>The full name of the type, with the type arguments of <paramref name="context"/> for that type's parameters.</summary>
+        public string SignatureName(TypeReference? context) => type switch
+        {
+            GenericParameter { Type: GenericParameterType.Type } parameter when context is GenericInstanceType instance => instance.GenericArguments[parameter.Position].SignatureName(null),
+            GenericParameter parameter => (parameter.Type == GenericParameterType.Type ? "!" : "!!") + parameter.Position,
+            GenericInstanceType generic => $"{generic.ElementType.FullName}<{string.Join(",", generic.GenericArguments.Select(a => a.SignatureName(context)))}>",
+            ArrayType array => $"{array.ElementType.SignatureName(context)}[{new string(',', array.Rank - 1)}]",
+            ByReferenceType reference => reference.ElementType.SignatureName(context) + "&",
+            PointerType pointer => pointer.ElementType.SignatureName(context) + "*",
+            IModifierType modified => modified.ElementType.SignatureName(context),
+            _ => type.FullName,
+        };
     }
 
     extension(MethodReference method)
@@ -67,6 +82,18 @@ internal static class CecilExtensions
             {
                 return null;
             }
+        }
+
+        /// <summary>The same method as a member of <paramref name="declaring"/>, such as its type with type arguments.</summary>
+        public MethodReference WithDeclaringType(TypeReference declaring)
+        {
+            var reference = new MethodReference(method.Name, method.ReturnType, declaring) { HasThis = method.HasThis };
+            foreach (ParameterDefinition parameter in method.Parameters)
+            {
+                reference.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
+            }
+
+            return reference;
         }
     }
 
@@ -121,6 +148,10 @@ internal static class CecilExtensions
             }
         }
 
+        /// <summary>The interfaces and the base class that the type itself names.</summary>
+        public IEnumerable<TypeReference> DirectBaseTypes =>
+            type.Interfaces.Select(i => i.InterfaceType).Concat(type.BaseType is null ? [] : [type.BaseType]);
+
         public bool DerivesFrom(string fullName) => type.SelfAndBaseTypes.Any(t => t.FullName == fullName);
 
         public bool Implements(string fullName) => type.SelfAndBaseTypes.SelectMany(t => t.Interfaces).Any(i =>
@@ -131,4 +162,35 @@ internal static class CecilExtensions
             ? outer.IsVisibleOutside && (type.IsNestedPublic || type.IsNestedFamily || type.IsNestedFamilyOrAssembly)
             : type.IsPublic;
     }
+
+    extension(MethodBody body)
+    {
+        /// <summary>A short branch reaches 127 bytes; one over code that is inserted may have to reach further.</summary>
+        public void MakeBranchesLong()
+        {
+            foreach (Instruction branch in body.Instructions.Where(i => i.OpCode.OperandType == OperandType.ShortInlineBrTarget))
+            {
+                branch.OpCode = LongBranch(branch.OpCode.Code);
+            }
+        }
+    }
+
+    private static OpCode LongBranch(Code code) => code switch
+    {
+        Code.Br_S => OpCodes.Br,
+        Code.Brfalse_S => OpCodes.Brfalse,
+        Code.Brtrue_S => OpCodes.Brtrue,
+        Code.Beq_S => OpCodes.Beq,
+        Code.Bge_S => OpCodes.Bge,
+        Code.Bgt_S => OpCodes.Bgt,
+        Code.Ble_S => OpCodes.Ble,
+        Code.Blt_S => OpCodes.Blt,
+        Code.Bne_Un_S => OpCodes.Bne_Un,
+        Code.Bge_Un_S => OpCodes.Bge_Un,
+        Code.Bgt_Un_S => OpCodes.Bgt_Un,
+        Code.Ble_Un_S => OpCodes.Ble_Un,
+        Code.Blt_Un_S => OpCodes.Blt_Un,
+        Code.Leave_S => OpCodes.Leave,
+        _ => throw new ArgumentOutOfRangeException(nameof(code), code, "not a short branch"),
+    };
 }

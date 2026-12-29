@@ -32,9 +32,8 @@ internal static class FalseErrors
 
         // boat as AmphibiousCar
         InvalidAsCastError e => Related(e.ExpressionType.ToIType(), e.CastType, e.Node) || MayBeView(e.ExpressionType.ToIType(), e.CastType, e.Node),
-        SuspiciousCastWarning e => Related(e.ExpressionType.ToIType(), e.CastType, e.Expression)
-            || TypeRelations.AnyTypeHasBoth(e.ExpressionType.ToIType(), e.CastType, e.Expression.GetPsiModule()) // (IAmphibious)boat
-            || MayBeView(e.ExpressionType.ToIType(), e.CastType, e.Expression) // (List<AmphibiousCar>)boats
+        // (IAmphibious)boat, (List<AmphibiousCar>)boats
+        SuspiciousCastWarning e => MayBeBoth(e.ExpressionType.ToIType(), e.CastType, e.Expression)
             || e.ExpressionType.ToIType().IsObject() && Package.IsUsedBy(e.Expression.GetPsiModule()), // (object)boat as AmphibiousCar
 
         // (AmphibiousCar)boat: without the cast, MI0008 asks for it
@@ -58,12 +57,8 @@ internal static class FalseErrors
         IsExpressionPatternAlwaysCompilerWarning e => Patterns.CanMatch(e.IsExpression),
 
         // boat is IAmphibious: "there is no type in the solution that is inherited from both"
-        SuspiciousTypeCheckWarning e => Related(e.ExpressionType.ToIType(), e.CheckType, e.TypeCheckNode)
-            || TypeRelations.AnyTypeHasBoth(e.ExpressionType.ToIType(), e.CheckType, e.TypeCheckNode.GetPsiModule())
-            || MayBeView(e.ExpressionType.ToIType(), e.CheckType, e.TypeCheckNode),
-        SuspiciousComparisonWarning e => Related(e.Type1.ToIType(), e.Type2.ToIType(), e.Expression)
-            || TypeRelations.AnyTypeHasBoth(e.Type1.ToIType(), e.Type2.ToIType(), e.Expression.GetPsiModule())
-            || MayBeView(e.Type1.ToIType(), e.Type2.ToIType(), e.Expression),
+        SuspiciousTypeCheckWarning e => MayBeBoth(e.ExpressionType.ToIType(), e.CheckType, e.TypeCheckNode),
+        SuspiciousComparisonWarning e => MayBeBoth(e.Type1.ToIType(), e.Type2.ToIType(), e.Expression),
 
         // amphibian is Car and Boat
         InvalidTypeCheckPatternTypeError e => Related(e.DispatchType, e.Pattern),
@@ -77,11 +72,15 @@ internal static class FalseErrors
     };
 
     private static bool IsOfGeneratedInterface(ITypeMember member) =>
-        member.ContainingType is IInterface { ShortName: var name } && name.StartsWith("__BaseOf", StringComparison.Ordinal);
+        member.ContainingType is IInterface { ShortName: var name } && name.StartsWith(SharedNames.BaseCallsTypePrefix, StringComparison.Ordinal);
 
     /// <summary>Whether the extension method takes <c>this ref</c>, which needs a variable of exactly that type.</summary>
     private static bool TakesReference(ICSharpExpression receiver) =>
         (receiver.Parent as IReferenceExpression)?.Reference.Resolve().DeclaredElement is IParametersOwner { Parameters: [{ Kind: ParameterKind.REFERENCE }, ..] };
+
+    /// <summary>Whether an object can be of both types, for the warnings that Rider gives when it knows no type that is both.</summary>
+    private static bool MayBeBoth(IType? source, IType? target, ITreeNode node) =>
+        Related(source, target, node) || TypeRelations.AnyTypeHasBoth(source, target, node.GetPsiModule()) || MayBeView(source, target, node);
 
     /// <summary>Whether an <c>IEnumerable&lt;Boat&gt;</c> may be a view of a <c>List&lt;AmphibiousCar&gt;</c>, in either direction.</summary>
     private static bool MayBeView(IType? source, IType? target, ITreeNode node) =>

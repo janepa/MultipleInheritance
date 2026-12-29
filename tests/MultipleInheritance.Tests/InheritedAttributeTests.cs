@@ -1,15 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.IO;
-using System.Linq;
-using System.Reflection;
-using System.Runtime.Loader;
-using System.Text;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Emit;
-using MultipleInheritance.SourceGenerator;
 using MultipleInheritance.Weaver;
 using Xunit;
 
@@ -126,9 +116,9 @@ public sealed class InheritedAttributeTests : IDisposable
 
         """;
 
-    private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("mi-attributes");
+    private readonly WovenAssemblies _assemblies = new();
 
-    public void Dispose() => _folder.Delete(recursive: true);
+    public void Dispose() => _assemblies.Dispose();
 
     /// <summary>The attributes are the same as with real inheritance, where the type has only the one base.</summary>
     // lang=c#-test
@@ -169,7 +159,7 @@ public sealed class InheritedAttributeTests : IDisposable
     {
         Assert.Equal(expected, Run("Of(typeof(X))", declarations));
 
-        WeavingProblem warning = Assert.Single(_warnings);
+        WeavingProblem warning = Assert.Single(_assemblies.Warnings);
         Assert.Equal(("MIW011", false, "Program.cs"), (warning.Code, warning.IsError, warning.File));
         Assert.StartsWith($"'X' doesn't get the attribute [{name}] of its base 'B': its base 'A' has another one, and a type can only have one.", warning.Message);
     }
@@ -244,7 +234,7 @@ public sealed class InheritedAttributeTests : IDisposable
     public void AttributesThatMentionAnInternalTypeOfALibrary(string expression, string expected)
     {
         Assert.Equal(expected, Run(expression, "public partial class X : Page, Sealed { }"));
-        Assert.Empty(_warnings);
+        Assert.Empty(_assemblies.Warnings);
     }
 
     /// <summary>.NET ignores an attribute whose own type isn't accessible, so nothing can keep it.</summary>
@@ -256,59 +246,16 @@ public sealed class InheritedAttributeTests : IDisposable
     {
         Run("\"\"", declaration);
 
-        WeavingProblem warning = Assert.Single(_warnings);
+        WeavingProblem warning = Assert.Single(_assemblies.Warnings);
         Assert.Equal(("MIW011", false), (warning.Code, warning.IsError));
         Assert.StartsWith(message, warning.Message);
     }
 
     // ------------------------------------------------------------------ building
 
-    private readonly List<WeavingProblem> _warnings = [];
-
     private string Run([StringSyntax(Language.CSharp)] string expression, [StringSyntax(Language.CSharp)] string declarations)
     {
-        string library = Build("Library", Library, null);
-        string program = Build("Program", Program.Replace("%", expression) + declarations, library);
-        var context = new AssemblyLoadContext("attributes", isCollectible: true);
-        context.Resolving += (c, name) => name.Name == "Library" ? c.LoadFromStream(new MemoryStream(File.ReadAllBytes(library))) : null;
-        try
-        {
-            Type type = context.LoadFromStream(new MemoryStream(File.ReadAllBytes(program))).GetType("Program")!;
-            return (string)type.GetMethod("Main")!.Invoke(null, BindingFlags.DoNotWrapExceptions, null, null, null)!;
-        }
-        finally
-        {
-            context.Unload();
-        }
-    }
-
-    /// <summary>The program is compiled against the reference assembly of the library, as in a real build.</summary>
-    private string Build(string name, string code, string? library)
-    {
-        CompilerExtension.CompilerExtension.Apply();
-        var options = new CSharpParseOptions(LanguageVersion.Latest, preprocessorSymbols: [CompilerExtension.CompilerExtension.GenericsSymbol]);
-        Compilation compilation = CSharpCompilation.Create(
-            name,
-            [CSharpSyntaxTree.ParseText(code, options, name + ".cs", Encoding.UTF8, TestContext.Current.CancellationToken)],
-            library is null ? GeneratorTests.References.Value : GeneratorTests.References.Value.Append(MetadataReference.CreateFromFile(library + ".ref")),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
-        CSharpGeneratorDriver.Create([new InheritsGenerator().AsSourceGenerator()], parseOptions: options)
-            .RunGeneratorsAndUpdateCompilation(compilation, out compilation, out _, TestContext.Current.CancellationToken);
-
-        string path = Path.Combine(_folder.FullName, name + ".dll");
-        string pdb = Path.ChangeExtension(path, ".pdb");
-        using (FileStream assembly = File.Create(path), symbols = File.Create(pdb), reference = File.Create(path + ".ref"))
-        {
-            EmitResult result = compilation.Emit(
-                assembly,
-                symbols,
-                metadataPEStream: reference,
-                options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb, pdbFilePath: pdb, includePrivateMembers: false),
-                cancellationToken: TestContext.Current.CancellationToken);
-            Assert.True(result.Success, string.Join("\n", result.Diagnostics));
-        }
-
-        _warnings.AddRange(IlWeaver.Weave(path, typeof(InheritanceRuntime).Assembly.Location, GeneratorTests.References.Value.Select(r => r.Display!), null).Warnings);
-        return path;
+        string library = _assemblies.Build("Library", Library);
+        return _assemblies.Run(_assemblies.Build("Program", Program.Replace("%", expression) + declarations, library));
     }
 }

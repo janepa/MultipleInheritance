@@ -54,7 +54,7 @@ internal sealed partial class GenericCopies
     }
 
     private static string NameOf(IGenericParameterProvider copy) =>
-        (copy is MethodDefinition method ? Display(method) : Display((TypeReference)copy)).Replace(Suffix, "");
+        (copy is MethodDefinition method ? Display(method) : Display((TypeReference)copy)).Replace(SharedNames.CopySuffix, "");
 
     private static bool IsInCopy(GenericParameter parameter) => parameter.Owner switch
     {
@@ -71,8 +71,7 @@ internal sealed partial class GenericCopies
 
     private static bool Has(TypeReference type, TypeReference @interface) => type.FullName == @interface.FullName
         || type.TryResolve() is not { } definition
-        || definition.Interfaces.Select(i => i.InterfaceType).Concat(definition.BaseType is null ? [] : [definition.BaseType])
-            .Any(t => Has(t.Substitute(type as GenericInstanceType), @interface));
+        || definition.DirectBaseTypes.Any(t => Has(t.Substitute(type as GenericInstanceType), @interface));
 
     private void AddConstraint(GenericParameter parameter, TypeReference @interface)
     {

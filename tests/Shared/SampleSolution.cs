@@ -242,9 +242,13 @@ internal sealed partial class SampleSolution
 /// <summary>A line that is reported. <paramref name="Id"/> is <c>error</c>, or the id of a warning.</summary>
 internal sealed record Problem(string Project, string File, int Line, string Id)
 {
-    /// <summary>The warnings that the package is about, by their text: Visual Studio and Rider don't give their ids to other programs.</summary>
-    private static readonly (string Text, string Id)[] Warnings =
+    /// <summary>
+    /// The warnings that the package is about, by how their texts start: Visual Studio and Rider don't give their ids to other
+    /// programs.
+    /// </summary>
+    private static readonly (string Start, string Id)[] Warnings =
     [
+        ("The keyword 'new' is redundant", "CS0109"), // Rider's text
         ("The given expression is never of the provided", "CS0184"),
         ("The switch expression does not handle", "CS8509"),
         ("The 'switch' expression does not handle", "CS8509"),
@@ -252,37 +256,32 @@ internal sealed record Problem(string Project, string File, int Line, string Id)
         ("Suspicious ", "SuspiciousTypeConversion.Global"),
     ];
 
-    private const string ChangesCopy = "' changes a copy of '";
-    private const string PassedBase = "' passed in here is an object of its own";
-    private const string NotDisposed = "' disposes its base class '";
-    private const string AmbiguousInterface = "' is implemented by both '";
-    private const string HidesNothing = "does not hide an accessible member"; // the compiler's text
-    private const string RedundantNew = "The keyword 'new' is redundant"; // Rider's
-    private const string AbstractMembers = "' of its abstract base '";
-    private const string HiddenMember = "' of the embedded base '";
-    private const string LostAccessor = "' accessor, so '";
-    private const string SharedBaseClass = "' twice, from '";
+    /// <summary>The same for those that start with a name. Those of the package copy a part of its messages (the generator's Diagnostics).</summary>
+    private static readonly (string Part, string Id)[] WarningsAboutNames =
+    [
+        ("' changes a copy of '", "MI0014"),
+        ("' passed in here is an object of its own", "MI0015"),
+        ("' disposes its base class '", "MI0016"),
+        ("' is implemented by both '", "MI0017"),
+        ("' of its abstract base '", "MI0019"),
+        ("' of the embedded base '", "MI0020"),
+        ("' accessor, so '", "MI0021"),
+        ("' twice, from '", "MI0023"),
+        ("does not hide an accessible member", "CS0109"), // the compiler's text
+    ];
 
     /// <summary>What an IDE shows, or null for a warning that has nothing to do with the package.</summary>
     public static Problem? Create(string project, string file, int line, bool isError, string text)
     {
         string? id = isError ? "error"
-            : text.Contains(ChangesCopy, StringComparison.Ordinal) ? "MI0014"
-            : text.Contains(PassedBase, StringComparison.Ordinal) ? "MI0015"
-            : text.Contains(NotDisposed, StringComparison.Ordinal) ? "MI0016"
-            : text.Contains(AmbiguousInterface, StringComparison.Ordinal) ? "MI0017"
-            : text.Contains(AbstractMembers, StringComparison.Ordinal) ? "MI0019"
-            : text.Contains(HiddenMember, StringComparison.Ordinal) ? "MI0020"
-            : text.Contains(LostAccessor, StringComparison.Ordinal) ? "MI0021"
-            : text.Contains(SharedBaseClass, StringComparison.Ordinal) ? "MI0023"
-            : text.Contains(HidesNothing, StringComparison.Ordinal) || text.StartsWith(RedundantNew, StringComparison.Ordinal) ? "CS0109"
-            : Warnings.FirstOrDefault(w => text.StartsWith(w.Text, StringComparison.Ordinal)).Id;
+            : WarningsAboutNames.FirstOrDefault(w => text.Contains(w.Part, StringComparison.Ordinal)).Id
+                ?? Warnings.FirstOrDefault(w => text.StartsWith(w.Start, StringComparison.Ordinal)).Id;
         return id is null ? null : new Problem(project, file, line, id);
     }
 
     /// <summary>The same for an IDE that does give the ids.</summary>
     public static Problem? CreateById(string project, string file, int line, bool isError, string id) =>
         isError ? new Problem(project, file, line, "error")
-        : id.StartsWith("MI", StringComparison.Ordinal) || id == "CS0109" || Warnings.Any(w => w.Id == id) ? new Problem(project, file, line, id)
+        : id.StartsWith("MI", StringComparison.Ordinal) || Warnings.Any(w => w.Id == id) ? new Problem(project, file, line, id)
         : null;
 }

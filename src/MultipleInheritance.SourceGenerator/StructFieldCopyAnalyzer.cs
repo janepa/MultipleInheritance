@@ -24,7 +24,7 @@ public sealed class StructFieldCopyAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            if (start.Compilation.GetTypeByMetadataName(InheritsGenerator.InheritsAttributeMetadataName) is not null)
+            if (start.Compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute) is not null)
             {
                 start.RegisterOperationAction(Analyze, OperationKind.Invocation);
             }
@@ -64,7 +64,7 @@ public sealed class StructFieldCopyAnalyzer : DiagnosticAnalyzer
     private static IFieldSymbol? FindField(IPropertySymbol property)
     {
         // Written by hand, it is a property like any other.
-        if (property.DeclaringSyntaxReferences.Any(r => !r.SyntaxTree.FilePath.EndsWith(".Inherits.g.cs", System.StringComparison.Ordinal)))
+        if (property.DeclaringSyntaxReferences.Any(r => !r.SyntaxTree.FilePath.EndsWith(SharedNames.GeneratedFileSuffix, System.StringComparison.Ordinal)))
         {
             return null;
         }

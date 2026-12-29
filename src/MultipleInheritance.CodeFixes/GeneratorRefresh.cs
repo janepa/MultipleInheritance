@@ -21,11 +21,6 @@ namespace MultipleInheritance.CodeFixes;
 /// </summary>
 internal static class GeneratorRefresh
 {
-    /// <summary>Starts the generator's comment naming an override it decided on (its CheckedOverrideMarker).</summary>
-    private const string Marker = "// checked override: ";
-
-    private const string GeneratedSuffix = ".Inherits.g.cs";
-
     /// <summary>
     /// Roslyn's own request, <c>Workspace.EnqueueUpdateSourceGeneratorVersion(ProjectId?, bool)</c>, which is internal.
     /// Without it (another Roslyn version), nothing is requested: the generator runs on save, as before.
@@ -151,7 +146,7 @@ internal static class GeneratorRefresh
 
     private static SyntaxTree? GeneratedPart(INamedTypeSymbol type) => type.DeclaringSyntaxReferences
         .Select(r => r.SyntaxTree)
-        .FirstOrDefault(t => t.FilePath.EndsWith(GeneratedSuffix, StringComparison.OrdinalIgnoreCase));
+        .FirstOrDefault(t => t.FilePath.EndsWith(SharedNames.GeneratedFileSuffix, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The overrides of <paramref name="type"/> that C# matches with nothing (so they may override members of embedded
@@ -166,9 +161,10 @@ internal static class GeneratorRefresh
 
         var decided = new List<string>();
         string text = generated.GetText().ToString();
-        for (int at = text.IndexOf(Marker, StringComparison.Ordinal); at >= 0; at = text.IndexOf(Marker, at + Marker.Length, StringComparison.Ordinal))
+        const string marker = SharedNames.CheckedOverrideMarker;
+        for (int at = text.IndexOf(marker, StringComparison.Ordinal); at >= 0; at = text.IndexOf(marker, at + marker.Length, StringComparison.Ordinal))
         {
-            int start = at + Marker.Length;
+            int start = at + marker.Length;
             int end = text.IndexOfAny(['\r', '\n'], start);
             decided.Add(text.Substring(start, (end < 0 ? text.Length : end) - start));
         }

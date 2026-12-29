@@ -21,6 +21,7 @@
   <ItemGroup>
     <Compile Include="..\Shared\AttributeRules.cs" Link="AttributeRules.cs" />
     <Compile Include="..\Shared\DeclaredBases.cs" Link="DeclaredBases.cs" />
+    <Compile Include="..\Shared\SharedNames.cs" Link="SharedNames.cs" />
     <Compile Include="..\Shared\SymbolExtensions.cs" Link="SymbolExtensions.cs" />
   </ItemGroup>
 

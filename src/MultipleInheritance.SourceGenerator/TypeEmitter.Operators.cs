@@ -68,14 +68,9 @@ internal static partial class TypeEmitter
                 string[] operands = own.Parameters.Select((type, i) =>
                 {
                     string name = i == 0 ? "left" : "right";
-                    return type.IsSameAs(_target)
-                        ? $"({source.Declaring.ToDisplayString(KeyFormat)})" + (_targetIsStruct ? $"{name}.{b.FieldName}" : $"({name}?.{b.FieldName})")
-                        : name;
+                    return !type.IsSameAs(_target) ? name
+                        : $"({source.Declaring.ToDisplayString(KeyFormat)})" + (_targetIsStruct ? $"{name}.{b.FieldName}" : $"({name}{(b.IsValueType ? "." : "?.")}{b.FieldName})");
                 }).ToArray();
-                if (!_targetIsStruct && b.IsValueType)
-                {
-                    operands = operands.Select(o => o.Replace("?.", ".")).ToArray();
-                }
 
                 string call = token switch
                 {
@@ -183,14 +178,10 @@ internal static partial class TypeEmitter
                         && m.Parameters.All(p => p.RefKind == RefKind.None))
                     .Select(m => new OperatorInfo(m.Name, current, m.Parameters.Select(p => p.Type).ToArray(), m.ReturnType, m)));
 
-                if (current.ContainingAssembly.IsSameAs(_compilation.Assembly)
-                    && !_visiting.Contains(current.OriginalDefinition)
-                    && EmbeddedBases(current).Any())
+                List<BaseInfo> bases = BasesToAskFor(current);
+                if (bases.Count > 0)
                 {
-                    var nested = new Builder(current, _compilation, _inherits, _unions, _ct, _visiting);
-                    result.AddRange(nested.TargetOperators(EmbeddedBases(current).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).Select((b, i) => new BaseInfo(b, i)).ToList())
-                        .Select(o => o.Own));
-                    _visiting.Remove(current.OriginalDefinition);
+                    result.AddRange(AskFor(current, nested => nested.TargetOperators(bases)).Select(o => o.Own));
                 }
             }
 

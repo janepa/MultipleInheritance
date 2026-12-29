@@ -39,7 +39,7 @@ public sealed class ExtensionStatusAnalyzer : DiagnosticAnalyzer
             Compilation compilation = compilationContext.Compilation;
             if (!CompilerExtension.IsApplied
                 && CompilerExtension.IsEnabled(compilation)
-                && compilation.GetTypeByMetadataName("MultipleInheritance.InheritsAttribute`1") is not null)
+                && compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute) is not null)
             {
                 compilationContext.ReportDiagnostic(Diagnostic.Create(NotApplied, Location.None, CompilerExtension.FailureReason ?? "unknown reason"));
             }

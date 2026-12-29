@@ -10,7 +10,6 @@ using Microsoft.CodeAnalysis.Completion;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Options;
-using Microsoft.CodeAnalysis.Tags;
 using Microsoft.CodeAnalysis.Text;
 
 namespace MultipleInheritance.CodeFixes;
@@ -31,15 +30,6 @@ public sealed class EmbeddedOverrideCompletionProvider : CompletionProvider
         memberOptions: SymbolDisplayMemberOptions.IncludeParameters,
         parameterOptions: SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeName | SymbolDisplayParameterOptions.IncludeParamsRefOut,
         miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
-
-    private static readonly SymbolDisplayFormat TypeFormat = SymbolDisplayFormat.MinimallyQualifiedFormat
-        .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
-
-    private static readonly SymbolDisplayFormat ParameterFormat = TypeFormat
-        .WithParameterOptions(SymbolDisplayParameterOptions.IncludeType | SymbolDisplayParameterOptions.IncludeName
-            | SymbolDisplayParameterOptions.IncludeParamsRefOut | SymbolDisplayParameterOptions.IncludeDefaultValue);
-
-    private static readonly SymbolDisplayFormat KeyFormat = SymbolDisplayFormat.CSharpErrorMessageFormat;
 
     public EmbeddedOverrideCompletionProvider() => IdeCompilerExtension.Apply();
 
@@ -97,11 +87,7 @@ public sealed class EmbeddedOverrideCompletionProvider : CompletionProvider
                 filterText: member is IPropertySymbol { IsIndexer: true } ? "this" : member.Name,
                 sortText: member is IPropertySymbol { IsIndexer: true } ? "this" : member.Name,
                 properties: ImmutableDictionary<string, string>.Empty.Add(MemberKey, first.Key),
-                tags:
-                [
-                    member switch { IMethodSymbol => WellKnownTags.Method, IEventSymbol => WellKnownTags.Event, _ => WellKnownTags.Property },
-                    AccessTag(first.Access),
-                ],
+                tags: first.CompletionTags,
                 inlineDescription: string.Join(", ", group.Select(o => o.Base.Name)),
                 isComplexTextEdit: true));
         }
@@ -130,7 +116,7 @@ public sealed class EmbeddedOverrideCompletionProvider : CompletionProvider
         TextLine line = text.Lines.GetLineFromPosition(target.ReplaceStart);
         string indent = new(text.ToString(TextSpan.FromBounds(line.Start, target.ReplaceStart)).TakeWhile(char.IsWhiteSpace).ToArray());
 
-        string declaration = Declaration(chosen, target, indent, newLine);
+        string declaration = new OverrideWriter(target.Model, target.ReplaceStart, indent, newLine).Write(chosen, target.IsSealed);
         var span = TextSpan.FromBounds(target.ReplaceStart, Math.Max(item.Span.End, target.ReplaceEnd));
 
         // The generated code must override it too: without this, the IDE may wait for a save (CS0115 until then). The
@@ -178,11 +164,11 @@ public sealed class EmbeddedOverrideCompletionProvider : CompletionProvider
 
         SyntaxToken first = default;
         bool hasOverride = false;
-        var access = new HashSet<SyntaxKind>();
+        var modifiers = new HashSet<SyntaxKind>();
         for (; IsModifier(token); token = token.GetPreviousToken())
         {
             hasOverride |= token.IsKind(SyntaxKind.OverrideKeyword);
-            access.Add(token.Kind());
+            modifiers.Add(token.Kind());
             first = token;
         }
 
@@ -194,14 +180,17 @@ public sealed class EmbeddedOverrideCompletionProvider : CompletionProvider
             return null;
         }
 
-        Accessibility typed = access.Contains(SyntaxKind.PublicKeyword) ? Accessibility.Public
-            : access.Contains(SyntaxKind.ProtectedKeyword) && access.Contains(SyntaxKind.InternalKeyword) ? Accessibility.ProtectedOrInternal
-            : access.Contains(SyntaxKind.PrivateKeyword) && access.Contains(SyntaxKind.ProtectedKeyword) ? Accessibility.ProtectedAndInternal
-            : access.Contains(SyntaxKind.ProtectedKeyword) ? Accessibility.Protected
-            : access.Contains(SyntaxKind.InternalKeyword) ? Accessibility.Internal
-            : Accessibility.NotApplicable;
-        return new Target(type, model, first.SpanStart, replaceEnd, typed, access.Contains(SyntaxKind.SealedKeyword));
+        return new Target(type, model, first.SpanStart, replaceEnd, TypedAccessibility(modifiers), modifiers.Contains(SyntaxKind.SealedKeyword));
     }
+
+    /// <summary>The accessibility that the modifiers give, or NotApplicable if there is none among them.</summary>
+    private static Accessibility TypedAccessibility(HashSet<SyntaxKind> modifiers) =>
+        modifiers.Contains(SyntaxKind.PublicKeyword) ? Accessibility.Public
+        : modifiers.Contains(SyntaxKind.ProtectedKeyword) && modifiers.Contains(SyntaxKind.InternalKeyword) ? Accessibility.ProtectedOrInternal
+        : modifiers.Contains(SyntaxKind.PrivateKeyword) && modifiers.Contains(SyntaxKind.ProtectedKeyword) ? Accessibility.ProtectedAndInternal
+        : modifiers.Contains(SyntaxKind.ProtectedKeyword) ? Accessibility.Protected
+        : modifiers.Contains(SyntaxKind.InternalKeyword) ? Accessibility.Internal
+        : Accessibility.NotApplicable;
 
     private static bool IsModifier(SyntaxToken token) => token.Kind() is SyntaxKind.PublicKeyword or SyntaxKind.ProtectedKeyword
         or SyntaxKind.InternalKeyword or SyntaxKind.PrivateKeyword or SyntaxKind.OverrideKeyword or SyntaxKind.SealedKeyword
@@ -229,131 +218,4 @@ public sealed class EmbeddedOverrideCompletionProvider : CompletionProvider
         HashSet<string> overridden = EmbeddedBases.Overridden(type);
         return EmbeddedBases.Overridables(type, compilation, ct).Where(o => !overridden.Contains(o.Key));
     }
-
-    private static string AccessText(Accessibility accessibility) => accessibility switch
-    {
-        Accessibility.Public => "public",
-        Accessibility.Protected => "protected",
-        Accessibility.ProtectedOrInternal => "protected internal",
-        Accessibility.Internal => "internal",
-        _ => "private protected",
-    };
-
-    private static string AccessTag(Accessibility accessibility) => accessibility switch
-    {
-        Accessibility.Public => WellKnownTags.Public,
-        Accessibility.Internal => WellKnownTags.Internal,
-        _ => WellKnownTags.Protected,
-    };
-
-    // ------------------------------------------------------------------ the inserted member
-
-    private static string RefModifier(RefKind kind) => kind == RefKind.Ref ? "ref " : kind == RefKind.RefReadOnly ? "ref readonly " : "";
-
-    private static string Declaration(Overridable chosen, Target target, string indent, string newLine)
-    {
-        SemanticModel model = target.Model;
-        int position = target.ReplaceStart;
-        string access = AccessText(chosen.Access) + (target.IsSealed ? " sealed" : "") + (HasPointers(chosen.Member) ? " unsafe" : "");
-        string inner = $"{indent}    ";
-        const string NotImplemented = "throw new System.NotImplementedException();";
-        switch (chosen.Member)
-        {
-            case IMethodSymbol method:
-            {
-                string typeParameters = method.TypeParameters.Length == 0 ? "" : $"<{string.Join(", ", method.TypeParameters.Select(t => t.Name))}>";
-                string returns = method.ReturnsVoid
-                    ? "void"
-                    : RefModifier(method.RefKind) + method.ReturnType.ToMinimalDisplayString(model, position, TypeFormat);
-                string parameters = string.Join(", ", method.Parameters.Select(p => p.ToMinimalDisplayString(model, position, ParameterFormat)));
-                string arguments = string.Join(", ", method.Parameters.Select(p => p.RefKind switch
-                {
-                    RefKind.Ref => "ref ",
-                    RefKind.Out => "out ",
-                    RefKind.In or RefKind.RefReadOnlyParameter => "in ",
-                    _ => ObjectCast(p), // C# can't choose what 'base' calls when it runs
-                } + Escape(p.Name)));
-                string body = method.IsAbstract
-                    ? NotImplemented
-                    : (method.ReturnsVoid ? "" : "return " + (method.RefKind == RefKind.None ? "" : "ref ")) + "base." + Escape(method.Name) + typeParameters + "(" + arguments + ");";
-                return $"{access} override {returns} {Escape(method.Name)}{typeParameters}({parameters}){Constraints(method)}{newLine}"
-                    + indent + "{" + newLine
-                    + inner + body + newLine
-                    + indent + "}";
-            }
-
-            case IPropertySymbol property:
-            {
-                string name = property.IsIndexer
-                    ? "this[" + string.Join(", ", property.Parameters.Select(p => p.ToMinimalDisplayString(model, position, ParameterFormat))) + "]"
-                    : Escape(property.Name);
-                string reached = property.IsIndexer
-                    ? $"base[{string.Join(", ", property.Parameters.Select(p => ObjectCast(p) + Escape(p.Name)))}]"
-                    : "base." + Escape(property.Name);
-                string @ref = property.RefKind == RefKind.None ? "" : "ref ";
-                string head = $"{access} override {RefModifier(property.RefKind)}{property.Type.ToMinimalDisplayString(model, position, TypeFormat)} {name}";
-                string read = property.IsAbstract || property.GetMethod?.IsAbstract == true ? NotImplemented : $"{@ref}{reached};";
-                bool canSet = property.SetMethod is { } setter && !(setter.IsInitOnly && property.IsIndexer) && setter.OverrideAccessibility(model.Compilation) is not null;
-                if (property.GetMethod is not null && !canSet)
-                {
-                    return $"{head} => {read}";
-                }
-
-                var accessors = new List<string>();
-                if (property.GetMethod is not null && property.GetMethod.OverrideAccessibility(model.Compilation) is { } getAccess)
-                {
-                    accessors.Add($"{AccessorModifier(getAccess, chosen.Access)}get => {read}");
-                }
-
-                if (canSet)
-                {
-                    string write = property.SetMethod!.IsAbstract ? NotImplemented : $"{reached} = value;";
-                    accessors.Add(AccessorModifier(property.SetMethod.OverrideAccessibility(model.Compilation)!.Value, chosen.Access) + (property.SetMethod.IsInitOnly ? "init => " : "set => ") + write);
-                }
-
-                return head + newLine
-                    + indent + "{" + newLine
-                    + string.Concat(accessors.Select(a => inner + a + newLine))
-                    + indent + "}";
-            }
-
-            case IEventSymbol @event:
-            {
-                string name = Escape(@event.Name);
-                string add = @event.IsAbstract ? NotImplemented : $"base.{name} += value;";
-                string remove = @event.IsAbstract ? NotImplemented : $"base.{name} -= value;";
-                return $"{access} override event {@event.Type.ToMinimalDisplayString(model, position, TypeFormat)} {name}{newLine}"
-                    + indent + "{" + newLine
-                    + inner + "add => " + add + newLine
-                    + inner + "remove => " + remove + newLine
-                    + indent + "}";
-            }
-
-            default:
-                return chosen.Member.Name;
-        }
-    }
-
-    /// <summary>Without them, C# reads <c>T?</c> as <c>Nullable&lt;T&gt;</c>: an override only inherits what the constraints allow, not what they mean.</summary>
-    private static string Constraints(IMethodSymbol method) => string.Concat(method.TypeParameters
-        .Where(t => !t.IsValueType && method.Parameters.Select(p => p.Type).Append(method.ReturnType).Any(type => type.MentionsNullable(t)))
-        .Select(t => $" where {t.Name} : {(t.IsReferenceType ? "class" : "default")}"));
-
-    private static string ObjectCast(IParameterSymbol parameter) => parameter.Type.TypeKind == TypeKind.Dynamic ? "(object)" : "";
-
-    private static bool HasPointers(ISymbol member) => member switch
-    {
-        IMethodSymbol method => method.Parameters.Select(p => p.Type).Append(method.ReturnType),
-        IPropertySymbol property => property.Parameters.Select(p => p.Type).Append(property.Type),
-        _ => [],
-    } is var types && types.Any(IsPointer);
-
-    private static bool IsPointer(ITypeSymbol type) =>
-        type is IPointerTypeSymbol or IFunctionPointerTypeSymbol || type is IArrayTypeSymbol array && IsPointer(array.ElementType);
-
-    private static string AccessorModifier(Accessibility accessor, Accessibility property) =>
-        accessor == property ? "" : AccessText(accessor) + " ";
-
-    private static string Escape(string name) =>
-        SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None ? $"@{name}" : name;
 }

@@ -98,7 +98,7 @@ internal sealed partial class GenericCopies
 
         // 'ldvirtftn' stays for its test for null: the adapter is only called later. The first instruction stays the same
         // object, since a branch may end there.
-        IlWeaver.MakeBranchesLong(body);
+        body.MakeBranchesLong();
         ILProcessor il = body.GetILProcessor();
         Instruction last = load;
         if (load.OpCode == OpCodes.Ldftn)

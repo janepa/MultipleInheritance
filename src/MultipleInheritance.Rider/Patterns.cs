@@ -41,8 +41,7 @@ internal static class Patterns
         List<IType> tested = TestedTypes(pattern).ToList();
         (IType? governing, List<(IPattern Pattern, bool HasGuard)> earlier) = EarlierArms(pattern);
         List<IPattern> taking = earlier.Where(a => !a.HasGuard).SelectMany(a => Alternatives(a.Pattern)).ToList();
-        if (taking.Any(a => a is IDiscardPattern or IVarPattern
-            || TypeOnly(a) is { } taken && (tested.Count == 0 ? TypeRelations.IsSameOrAncestor(taken, governing) : tested.All(t => TypeRelations.IsSameOrAncestor(taken, t)))))
+        if (taking.Any(TakesEveryValue))
         {
             return false;
         }
@@ -61,6 +60,13 @@ internal static class Patterns
         return NeedsMultipleInheritance(pattern, governing is null ? [] : [governing], module, sameObject: false)
             || earlier.SelectMany(a => TestedTypes(a.Pattern)).Any(e =>
                 tested.Any(t => TypeRelations.OnlyRelatedByMultipleInheritance(e, t, module, sameObject: true)));
+
+        // Whether nothing is left for the arm: this pattern before it takes every value of the types that the arm tests for, or, if
+        // it tests for none, every value there is.
+        bool TakesEveryValue(IPattern alternative) =>
+            alternative is IDiscardPattern or IVarPattern
+            || TypeOnly(alternative) is { } taken
+                && (tested.Count == 0 ? TypeRelations.IsSameOrAncestor(taken, governing) : tested.All(t => TypeRelations.IsSameOrAncestor(taken, t)));
     }
 
     /// <summary>CS8509, as MIS0001 decides it: an arm without a condition tests for a type that the value always is.</summary>
@@ -155,7 +161,6 @@ internal static class Patterns
     /// <summary>What the switch around an arm's pattern tests, and the arms before that one.</summary>
     private static (IType? Governing, List<(IPattern Pattern, bool HasGuard)> Arms) EarlierArms(IPattern pattern)
     {
-        int start = pattern.GetTreeStartOffset().Offset;
         if (pattern.GetContainingNode<ISwitchExpressionArm>() is { } arm && arm.GetContainingNode<ISwitchExpression>() is { } expression)
         {
             return (expression.GoverningExpression?.Type(), expression.Arms.TakeWhile(a => a != arm).Where(a => a.Pattern is not null)

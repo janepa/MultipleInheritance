@@ -67,17 +67,7 @@ public sealed class BuildToolTests : IDisposable
     [InlineData("<MultipleInheritanceWeave>false</MultipleInheritanceWeave>", "", "", "")]
     public void Targets_TurnHotReloadOff(string properties, string supports, string updater, string enable)
     {
-        string project = Path.Combine(_folder.FullName, "hot.proj");
-        File.WriteAllText(project, $"<Project><PropertyGroup>{properties}</PropertyGroup><Import Project=\"{Targets}\" /></Project>");
-
-        using Process process = Process.Start(new ProcessStartInfo(
-            "dotnet",
-            ["msbuild", project, "-nologo", "-getProperty:SupportsHotReload,MetadataUpdaterSupport,EnableHotReloadInRuntimeConfigDevFile"])
-            { RedirectStandardOutput = true })!;
-        string output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-
-        JsonElement found = JsonDocument.Parse(output).RootElement.GetProperty("Properties");
+        JsonElement found = JsonDocument.Parse(Evaluate(properties, "-getProperty:SupportsHotReload,MetadataUpdaterSupport,EnableHotReloadInRuntimeConfigDevFile")).RootElement.GetProperty("Properties");
         Assert.Equal((supports, updater, enable), (Read("SupportsHotReload"), Read("MetadataUpdaterSupport"), Read("EnableHotReloadInRuntimeConfigDevFile")));
 
         string Read(string name) => found.GetProperty(name).GetString()!;
@@ -92,17 +82,7 @@ public sealed class BuildToolTests : IDisposable
     [InlineData("<MultipleInheritanceWeave>false</MultipleInheritanceWeave><MultipleInheritanceGenerics>true</MultipleInheritanceGenerics>", "false", 0)]
     public void Targets_TurnGenericsOff(string properties, string expected, int marks)
     {
-        string project = Path.Combine(_folder.FullName, "generics.proj");
-        File.WriteAllText(project, $"<Project><PropertyGroup>{properties}</PropertyGroup><Import Project=\"{Targets}\" /></Project>");
-
-        using Process process = Process.Start(new ProcessStartInfo(
-            "dotnet",
-            ["msbuild", project, "-nologo", "-getProperty:MultipleInheritanceGenerics", "-getItem:AssemblyMetadata"])
-            { RedirectStandardOutput = true })!;
-        string output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-
-        JsonElement found = JsonDocument.Parse(output).RootElement;
+        JsonElement found = JsonDocument.Parse(Evaluate(properties, "-getProperty:MultipleInheritanceGenerics", "-getItem:AssemblyMetadata")).RootElement;
         Assert.Equal(expected, found.GetProperty("Properties").GetProperty("MultipleInheritanceGenerics").GetString());
         Assert.Equal(marks, found.GetProperty("Items").GetProperty("AssemblyMetadata").GetArrayLength());
     }
@@ -114,17 +94,7 @@ public sealed class BuildToolTests : IDisposable
     [InlineData("<MultipleInheritanceCompilerExtension>false</MultipleInheritanceCompilerExtension>", "")]
     public void Targets_UseACompilerServerOfTheirOwn(string properties, string expected)
     {
-        string project = Path.Combine(_folder.FullName, "server.proj");
-        File.WriteAllText(project, $"<Project><PropertyGroup>{properties}</PropertyGroup><Import Project=\"{Targets}\" /></Project>");
-
-        using Process process = Process.Start(new ProcessStartInfo(
-            "dotnet",
-            ["msbuild", project, "-nologo", "-t:_MultipleInheritanceSetPaths", "-getProperty:SharedCompilationId"])
-            { RedirectStandardOutput = true })!;
-        string output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-
-        Assert.Matches($"^{expected}$", output.Trim());
+        Assert.Matches($"^{expected}$", Evaluate(properties, "-t:_MultipleInheritanceSetPaths", "-getProperty:SharedCompilationId").Trim());
     }
 
     [Fact]
@@ -252,6 +222,14 @@ public sealed class BuildToolTests : IDisposable
               <Import Project="{Targets}" />
             </Project>
             """);
+    }
+
+    /// <summary>What MSBuild prints for a project that only has the properties and the package's targets.</summary>
+    private string Evaluate(string properties, params string[] arguments)
+    {
+        string project = Path.Combine(_folder.FullName, "evaluated.proj");
+        File.WriteAllText(project, $"<Project><PropertyGroup>{properties}</PropertyGroup><Import Project=\"{Targets}\" /></Project>");
+        return DotNet(["msbuild", project, "-nologo", .. arguments]);
     }
 
     private static string DotNet(params string[] arguments)

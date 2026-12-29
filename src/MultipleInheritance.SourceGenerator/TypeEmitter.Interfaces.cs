@@ -88,7 +88,7 @@ internal static partial class TypeEmitter
                 }
 
                 List<BaseInfo> having = owners[key];
-                if (InterfaceProblem(type, key, having, forwarded, available, problems, ambiguous.Select(a => a.Type), types, listed) is { } problem)
+                if (InterfaceProblem(type, having, forwarded, available, problems, ambiguous.Select(a => a.Type), types, listed) is { } problem)
                 {
                     problems.Add(key, problem.Reason);
                     if (problem.IsAmbiguous)
@@ -174,7 +174,7 @@ internal static partial class TypeEmitter
 
         /// <summary>Why the target can't have the interface; null if it can. Without a reason, there is nothing to tell the user.</summary>
         private (string? Reason, bool IsAmbiguous)? InterfaceProblem(
-            INamedTypeSymbol type, string key, List<BaseInfo> owners, List<Candidate> forwarded, HashSet<string> available,
+            INamedTypeSymbol type, List<BaseInfo> owners, List<Candidate> forwarded, HashSet<string> available,
             Dictionary<string, string?> problems, IEnumerable<INamedTypeSymbol> ambiguous, List<(string Key, INamedTypeSymbol Type)> all, List<INamedTypeSymbol> listed)
         {
             if (!_compilation.IsSymbolAccessibleWithin(type, _target) || IsObsoleteError(type))
@@ -189,7 +189,7 @@ internal static partial class TypeEmitter
 
             // CS0695: 'Crate<T>' can't be both an 'IBox<T>' and an 'IBox<int>'.
             if (type.IsGenericType && all.Select(t => t.Type).Concat(listed).FirstOrDefault(other =>
-                other.OriginalDefinition.IsSameAs(type.OriginalDefinition) && InterfaceKey(other) != key && MayBeSame(other, type)) is { } same)
+                other.OriginalDefinition.IsSameAs(type.OriginalDefinition) && InterfaceKey(other) != InterfaceKey(type) && MayBeSame(other, type)) is { } same)
             {
                 return ($"'{type.ToDisplayString(MessageFormat)}' and '{same.ToDisplayString(MessageFormat)}' can be the same interface", false);
             }
@@ -211,16 +211,21 @@ internal static partial class TypeEmitter
                 return type.GetMembers().Where(IsImplementable).All(m => IsSameDefault(m, owners)) ? null : (null, true);
             }
 
-            BaseInfo b = owners[0];
+            return ImplementationProblem(type, owners[0], forwarded) is { } problem ? (problem, false) : null;
+        }
+
+        /// <summary>Why the target can't implement the interface with what <paramref name="b"/>, the only base that has it, does; null if it can.</summary>
+        private string? ImplementationProblem(INamedTypeSymbol type, BaseInfo b, List<Candidate> forwarded)
+        {
             if (TextInterfaces.Contains(type.ToDisplayString()))
             {
-                return ($"'{TargetMessageName}' has a 'ToString()' of its own, and interpolated strings would no longer use it. List the interface if you want that", false);
+                return $"'{TargetMessageName}' has a 'ToString()' of its own, and interpolated strings would no longer use it. List the interface if you want that";
             }
 
             // 'IParsable<DateTime>' promises a 'Parse' that returns the type itself.
             if (type.GetMembers().Any(m => m.IsStatic && m.IsAbstract) && type.TypeArguments.Any(a => a.IsSameAs(b.Type) || (a is INamedTypeSymbol n && InheritsFrom(b.Type, n))))
             {
-                return ($"its static members are only meant for '{b.Type.ToDisplayString(MessageFormat)}' itself", false);
+                return $"its static members are only meant for '{b.Type.ToDisplayString(MessageFormat)}' itself";
             }
 
             foreach (ISymbol member in type.GetMembers().Where(IsImplementable))
@@ -232,17 +237,17 @@ internal static partial class TypeEmitter
 
                 if (member.IsStatic)
                 {
-                    return ("its static members can't be inherited", false);
+                    return "its static members can't be inherited";
                 }
 
                 if (b.IsValueType && !b.Type.IsReadOnly)
                 {
-                    return ($"'{b.Type.ToDisplayString(MessageFormat)}' is a struct that can change, and calls through the interface would change a copy of it", false);
+                    return $"'{b.Type.ToDisplayString(MessageFormat)}' is a struct that can change, and calls through the interface would change a copy of it";
                 }
 
                 if (!IsMentionable(member) || IsObsoleteError(member) || !_compilation.IsSymbolAccessibleWithin(member, _target))
                 {
-                    return ($"'{_target.Name}' can't implement its member '{member.Name}'", false);
+                    return $"'{_target.Name}' can't implement its member '{member.Name}'";
                 }
             }
 
@@ -255,7 +260,8 @@ internal static partial class TypeEmitter
         /// </summary>
         private static readonly HashSet<string> TextInterfaces =
         [
-with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFormattable", "System.IUtf8SpanFormattable", "System.IConvertible",
+            with(StringComparer.Ordinal),
+            "System.IFormattable", "System.ISpanFormattable", "System.IUtf8SpanFormattable", "System.IConvertible",
         ];
 
         /// <summary>One message for each reason, and one for each interface that several bases have.</summary>
@@ -334,7 +340,7 @@ with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFo
 
         private static bool IsGeneratedInterface(INamedTypeSymbol type) =>
             type.ToDisplayString(KeyFormat) is InterfaceName or "global::" + UnionInterfaceName
-            || (type.ContainingType is not null && (type.Name == "IUnionMembers" || type.Name.StartsWith("__BaseOf", StringComparison.Ordinal)));
+            || (type.ContainingType is not null && (type.Name == "IUnionMembers" || type.Name.StartsWith(SharedNames.BaseCallsTypePrefix, StringComparison.Ordinal)));
 
         /// <summary>Equal for what is one interface at run time: <c>IList&lt;(int A, int B)&gt;</c> and <c>IList&lt;(int, int)&gt;</c>.</summary>
         private static string InterfaceKey(INamedTypeSymbol type) => TypeKey(type);
@@ -460,15 +466,6 @@ with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFo
             && !TypesOf(candidate.Symbol).Any(IsLessAccessible) // then the forwarder isn't public
             && !(candidate.Symbol is IPropertySymbol { SetMethod.IsInitOnly: true } property && InitStatement(candidate, property, isTest: true) is null);
 
-        private static IEnumerable<ITypeSymbol> TypesOf(ISymbol member) => member switch
-        {
-            IMethodSymbol m => m.Parameters.Select(p => p.Type).Append(m.ReturnType),
-            IPropertySymbol p => p.Parameters.Select(x => x.Type).Append(p.Type),
-            IEventSymbol e => [e.Type],
-            IFieldSymbol f => [f.Type],
-            _ => [],
-        };
-
         /// <summary>Whether a member with this declaration, in the target, implements the interface member.</summary>
         private static bool CanImplement(ISymbol symbol, ISymbol member, bool getOnly = false) =>
             symbol.Kind == member.Kind && symbol.DeclaredAccessibility == Accessibility.Public && symbol.IsStatic == member.IsStatic && (symbol, member) switch
@@ -499,17 +496,7 @@ with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFo
         /// </summary>
         private void EmitInterfaceMembers(CodeWriter w, List<Candidate> forwarded)
         {
-            if (_comparison is { } comparison)
-            {
-                string compared = comparison.Type.TypeArguments[0].WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(KeyFormat);
-                string call = $"(({comparison.Type.ToDisplayString(KeyFormat)})this).CompareTo";
-                w.Line($"int global::System.IComparable<{TargetSelfName}>.CompareTo({TargetSelfName}{(_targetIsStruct ? "" : "?")} other)");
-                w.Line(_targetIsStruct ? $"    => {call}(({compared})other.{comparison.Base.FieldName});"
-                    : comparison.Type.TypeArguments[0].IsValueType ? $"    => other is null ? 1 : {call}(({compared})other.{comparison.Base.FieldName});"
-                    : $"    => {call}((({compared}?)other?.{comparison.Base.FieldName})!);");
-                w.Line();
-            }
-
+            EmitComparison(w);
             foreach ((INamedTypeSymbol type, BaseInfo b) in _implementedInterfaces)
             {
                 if (!_compilation.IsSymbolAccessibleWithin(type, _target))
@@ -540,6 +527,23 @@ with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFo
             }
         }
 
+        /// <summary>The <c>CompareTo</c> of the interface from <see cref="AddComparison"/>.</summary>
+        private void EmitComparison(CodeWriter w)
+        {
+            if (_comparison is not { } comparison)
+            {
+                return;
+            }
+
+            string compared = comparison.Type.TypeArguments[0].WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(KeyFormat);
+            string call = $"(({comparison.Type.ToDisplayString(KeyFormat)})this).CompareTo";
+            w.Line($"int global::System.IComparable<{TargetSelfName}>.CompareTo({TargetSelfName}{(_targetIsStruct ? "" : "?")} other)");
+            w.Line(_targetIsStruct ? $"    => {call}(({compared})other.{comparison.Base.FieldName});"
+                : comparison.Type.TypeArguments[0].IsValueType ? $"    => other is null ? 1 : {call}(({compared})other.{comparison.Base.FieldName});"
+                : $"    => {call}((({compared}?)other?.{comparison.Base.FieldName})!);");
+            w.Line();
+        }
+
         private void EmitInterfaceMember(CodeWriter w, BaseInfo b, string prefix, string receiver, ISymbol member)
         {
             switch (member)
@@ -547,19 +551,16 @@ with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFo
                 case IMethodSymbol method:
                 {
                     string typeParameters = TypeParameterList(method.TypeParameters);
-                    w.Line($"{RefReturnModifier(method.RefKind)}{TypeText(method.ReturnType)} {prefix}{Escape(method.Name)}{typeParameters}"
-                        + "(" + string.Join(", ", method.Parameters.Select(FormatParameter)) + ")" + OverrideConstraints(method.TypeParameters));
-                    w.Line($"    => {RefReturnPrefix(method.RefKind)}{receiver}.{Escape(method.Name)}{typeParameters}"
-                        + "(" + string.Join(", ", method.Parameters.Select(p => FormatArgument(p))) + ");");
+                    w.Line(MethodSignature(method, prefix + Escape(method.Name)) + OverrideConstraints(method.TypeParameters));
+                    w.Line($"    => {RefReturnPrefix(method.RefKind)}{receiver}.{Escape(method.Name)}{typeParameters}({ArgumentList(method.Parameters)});");
                     break;
                 }
 
                 case IPropertySymbol property:
                 {
-                    string arguments = string.Join(", ", property.Parameters.Select(p => FormatArgument(p)));
+                    string arguments = ArgumentList(property.Parameters);
                     string target = property.IsIndexer ? $"{receiver}[{arguments}]" : $"{receiver}.{Escape(property.Name)}";
-                    w.Line($"{RefReturnModifier(property.RefKind)}{property.Type.ToDisplayString(TypeFormat)} {prefix}"
-                        + (property.IsIndexer ? $"this[{string.Join(", ", property.Parameters.Select(FormatParameter))}]" : Escape(property.Name)));
+                    w.Line($"{RefReturnModifier(property.RefKind)}{property.Type.ToDisplayString(TypeFormat)} {prefix}{PropertyName(property)}");
                     w.Open();
                     if (property.GetMethod is not null)
                     {
@@ -589,17 +590,5 @@ with(StringComparer.Ordinal),             "System.IFormattable", "System.ISpanFo
 
             w.Line();
         }
-
-        private const string Hidden = "[global::System.Diagnostics.DebuggerBrowsable(global::System.Diagnostics.DebuggerBrowsableState.Never)]";
-
-        private const string EditorHidden = "[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]";
-
-        private const string OwnerField = "__owner";
-
-        private const string OwnerName = "__Owner";
-
-        private const string IsCopyName = "__IsCopy";
-
-        private const string CopyForMethodName = "__CopyFor";
     }
 }

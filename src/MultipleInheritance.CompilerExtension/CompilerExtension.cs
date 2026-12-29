@@ -14,11 +14,12 @@ namespace MultipleInheritance.CompilerExtension;
 /// <item>two bases of the same such type (a cross-cast, like C++ <c>dynamic_cast</c>).</item>
 /// </list>
 /// Such tests compile to ordinary <c>isinst</c> instructions, which the IL weaver redirects to the
-/// multiple-inheritance runtime. Generic code accepts a type for its embedded bases too, where the weaver can make that work
-/// (<see cref="GenericsSymbol"/>). Nothing else about the language changes.
+/// multiple-inheritance runtime. The base list, casts, <c>==</c>, extension methods, and <c>override</c> and <c>base.</c> for
+/// members of embedded bases follow the same rules. Generic code accepts a type for its embedded bases too, where the weaver
+/// can make that work (<see cref="GenericsSymbol"/>).
 /// </summary>
 /// <remarks>
-/// The compiler offers no extension point for this, so a few internal methods are patched in the host
+/// The compiler offers no extension point for this, so internal methods are patched in the host
 /// process (Harmony). The patch is process-wide (a compiler server or IDE serves many projects), so each
 /// compilation checks for itself whether it opted out (<see cref="OptOutSymbol"/>). If the compiler's
 /// internals change, nothing is patched and MI0010 reports it: the code then follows the standard rules,
@@ -30,16 +31,16 @@ public static class CompilerExtension
     /// Defined (through DefineConstants) by projects that set
     /// <c>&lt;MultipleInheritanceCompilerExtension&gt;false&lt;/MultipleInheritanceCompilerExtension&gt;</c>.
     /// </summary>
-    public const string OptOutSymbol = "MULTIPLE_INHERITANCE_NO_COMPILER_EXTENSION";
+    public const string OptOutSymbol = SharedNames.OptOutSymbol;
 
     /// <summary>
     /// Defined by the package's targets where the weaver runs. Only then does the compiler accept <c>AmphibiousCar</c> for
     /// <c>where T : Boat</c>, or a <c>List&lt;AmphibiousCar&gt;</c> as an <c>IEnumerable&lt;Boat&gt;</c>: .NET itself accepts neither.
     /// </summary>
-    public const string GenericsSymbol = "MULTIPLE_INHERITANCE_GENERICS";
+    public const string GenericsSymbol = SharedNames.GenericsSymbol;
 
     /// <summary>The <c>[assembly: AssemblyMetadata]</c> key that says the same of a compiled library.</summary>
-    public const string GenericsMetadataKey = "MultipleInheritance.Generics";
+    public const string GenericsMetadataKey = SharedNames.GenericsMetadataKey;
 
     // Which build of this assembly patched the compiler in this process (its MVID).
     private const string AppliedMarker = "MultipleInheritance.CompilerExtension.Applied";

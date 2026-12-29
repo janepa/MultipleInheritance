@@ -29,6 +29,17 @@ internal abstract class GenericView(object source)
 
     public override string? ToString() => Source.ToString();
 
+    // The class of the view for each interface. The comparers also need the type that the original compares.
+    private static readonly Dictionary<Type, Type> Views = new()
+    {
+        [typeof(IEnumerable<>)] = typeof(Sequence<>),
+        [typeof(IReadOnlyCollection<>)] = typeof(Collection<>),
+        [typeof(IReadOnlyList<>)] = typeof(List<>),
+        [typeof(IAsyncEnumerable<>)] = typeof(AsyncSequence<>),
+        [typeof(IComparer<>)] = typeof(Comparer<,>),
+        [typeof(IEqualityComparer<>)] = typeof(EqualityComparer<,>),
+    };
+
     // By the type of the object and the one that is asked for; null where there is no view. Weak: a type can be unloaded.
     private static readonly ConditionalWeakTable<Type, ConcurrentDictionary<Type, Func<object, object>?>> Factories = [];
 
@@ -56,17 +67,8 @@ internal abstract class GenericView(object source)
     private static Func<object, object>? Factory(Type from, Type to) =>
         !to.IsGenericType || !IsSupported(to) ? null : Factories.GetValue(from, static _ => new()).GetOrAdd(to, static (to, from) => FindFactory(from, to), from);
 
-    private static bool IsSupported(Type type)
-    {
-        if (!type.IsInterface)
-        {
-            return type.IsSubclassOf(typeof(MulticastDelegate));
-        }
-
-        Type definition = type.GetGenericTypeDefinition();
-        return definition == typeof(IEnumerable<>) || definition == typeof(IReadOnlyList<>) || definition == typeof(IReadOnlyCollection<>)
-            || definition == typeof(IAsyncEnumerable<>) || definition == typeof(IComparer<>) || definition == typeof(IEqualityComparer<>);
-    }
+    private static bool IsSupported(Type type) =>
+        type.IsInterface ? Views.ContainsKey(type.GetGenericTypeDefinition()) : type.IsSubclassOf(typeof(MulticastDelegate));
 
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "An interface is only trimmed from a type if nothing uses it.")]
     private static Func<object, object>? FindFactory(Type from, Type to)
@@ -76,12 +78,8 @@ internal abstract class GenericView(object source)
         {
             if (candidate.IsGenericType && IsSame(candidate.GetGenericTypeDefinition(), definition) && Converts(definition, candidate, to))
             {
-                return definition == typeof(IEnumerable<>) ? Make(typeof(Sequence<>), to)
-                    : definition == typeof(IReadOnlyCollection<>) ? Make(typeof(Collection<>), to)
-                    : definition == typeof(IReadOnlyList<>) ? Make(typeof(List<>), to)
-                    : definition == typeof(IAsyncEnumerable<>) ? Make(typeof(AsyncSequence<>), to)
-                    : definition == typeof(IComparer<>) ? Make(typeof(Comparer<,>), candidate, to)
-                    : definition == typeof(IEqualityComparer<>) ? Make(typeof(EqualityComparer<,>), candidate, to)
+                return Views.TryGetValue(definition, out Type? view)
+                    ? Make(view, candidate, to)
                     : value => Delegates.GetValue(((Delegate)value).Target ?? candidate, static _ => new())
                         .GetOrAdd((value, to), static (key, from) => Wrap(key.Original, from, key.Type), candidate);
             }
@@ -96,7 +94,7 @@ internal abstract class GenericView(object source)
     private static bool IsSame(Type definition, Type other) =>
         definition == other || !other.IsInterface && definition.Assembly == other.Assembly && Original(definition) == Original(other);
 
-    private static string Original(Type type) => type.FullName!.Replace("__Embedded", "");
+    private static string Original(Type type) => type.FullName!.Replace(SharedNames.CopySuffix, "");
 
     private static bool Converts(Type definition, Type from, Type to)
     {
@@ -141,7 +139,7 @@ internal abstract class GenericView(object source)
             }
 
             // As in src/Shared/DeclaredBases.cs: the bases that mention a type parameter.
-            if (current.GetNestedType("__GenericBases", BindingFlags.Public | BindingFlags.NonPublic) is { } listed)
+            if (current.GetNestedType(SharedNames.GenericBasesInterface, BindingFlags.Public | BindingFlags.NonPublic) is { } listed)
             {
                 Type closed = current.IsGenericType ? listed.MakeGenericType(current.GetGenericArguments()) : listed;
                 foreach (ParameterInfo parameter in closed.GetMethods().SelectMany(m => m.GetParameters()))
@@ -156,16 +154,17 @@ internal abstract class GenericView(object source)
     [UnconditionalSuppressMessage("Trimming", "IL2055", Justification = "The view classes have no requirements on their type arguments.")]
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "The constructors are kept by the attributes below.")]
     [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The same.")]
-    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "All reference types share the code that Rooted makes.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The type arguments are reference types, which share their code.")]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(Sequence<>))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(Collection<>))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(List<>))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(AsyncSequence<>))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(Comparer<,>))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(EqualityComparer<,>))]
-    private static Func<object, object> Make(Type view, params Type[] interfaces)
+    private static Func<object, object> Make(Type view, Type from, Type to)
     {
-        ConstructorInfo constructor = view.MakeGenericType([.. interfaces.Select(i => i.GetGenericArguments()[0])]).GetConstructors()[0];
+        Type source = from.GetGenericArguments()[0], target = to.GetGenericArguments()[0];
+        ConstructorInfo constructor = view.MakeGenericType(view.GetGenericArguments().Length == 2 ? [source, target] : [target]).GetConstructors()[0];
         return value => constructor.Invoke([value]);
     }
 

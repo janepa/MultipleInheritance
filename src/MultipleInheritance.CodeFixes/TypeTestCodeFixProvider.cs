@@ -28,8 +28,6 @@ namespace MultipleInheritance.CodeFixes;
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(TypeTestCodeFixProvider)), Shared]
 public sealed class TypeTestCodeFixProvider : CodeFixProvider
 {
-    private const string InheritsAttributeMetadataName = "MultipleInheritance.InheritsAttribute`1";
-
     public override ImmutableArray<string> FixableDiagnosticIds { get; } = ["CS0039", "CS8121", "MI0008"];
 
     public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
@@ -37,18 +35,16 @@ public sealed class TypeTestCodeFixProvider : CodeFixProvider
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
         CancellationToken ct = context.CancellationToken;
-        SyntaxNode? root = await context.Document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
-        SemanticModel? model = await context.Document.GetSemanticModelAsync(ct).ConfigureAwait(false);
-        if (root is null || model?.Compilation.GetTypeByMetadataName(InheritsAttributeMetadataName) is null)
+        if (await CodeFixSupport.LoadAsync(context).ConfigureAwait(false) is not var (root, model))
         {
             return;
         }
 
-        var analysis = new Analysis(model, ct);
+        var analysis = new Analysis(context.Document, model, ct);
         foreach (Diagnostic diagnostic in context.Diagnostics)
         {
             SyntaxNode node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-            Fix? fix = diagnostic.Id switch
+            CodeAction? fix = diagnostic.Id switch
             {
                 "CS0039" => analysis.FixAs(node),
                 "CS8121" => analysis.FixPattern(node),
@@ -58,34 +54,16 @@ public sealed class TypeTestCodeFixProvider : CodeFixProvider
 
             if (fix is not null)
             {
-                Document document = context.Document;
-                context.RegisterCodeFix(
-                    CodeAction.Create(fix.Title, token => ApplyAsync(document, fix.Changes, token), fix.EquivalenceKey),
-                    diagnostic);
+                context.RegisterCodeFix(fix, diagnostic);
             }
         }
     }
 
-    private static async Task<Document> ApplyAsync(Document document, ImmutableArray<TextChange> changes, CancellationToken ct)
-    {
-        SourceText text = await document.GetTextAsync(ct).ConfigureAwait(false);
-        return document.WithText(text.WithChanges(changes));
-    }
-
-    private sealed class Fix(string title, string equivalenceKey, params TextChange[] changes)
-    {
-        public string Title { get; } = title;
-
-        public string EquivalenceKey { get; } = equivalenceKey;
-
-        public ImmutableArray<TextChange> Changes { get; } = [.. changes];
-    }
-
-    private sealed class Analysis(SemanticModel model, CancellationToken ct)
+    private sealed class Analysis(Document document, SemanticModel model, CancellationToken ct)
     {
         // ------------------------------------------------------------------ CS0039: 'x as T'
 
-        public Fix? FixAs(SyntaxNode node)
+        public CodeAction? FixAs(SyntaxNode node)
         {
             BinaryExpressionSyntax? asExpression = node.AncestorsAndSelf()
                 .OfType<BinaryExpressionSyntax>()
@@ -100,7 +78,8 @@ public sealed class TypeTestCodeFixProvider : CodeFixProvider
             // Base to derived: through object, where the woven type test finds the containing object.
             if (UsesMultipleInheritance(target) && source.IsReferenceType)
             {
-                return new Fix(
+                return CodeFixSupport.Edit(
+                    document,
                     $"Convert through 'object' to find the '{Display(target, asExpression)}' that contains it",
                     "MultipleInheritance.AsThroughObject",
                     new TextChange(asExpression.Left.Span, "(object)" + Operand(asExpression.Left)));
@@ -110,7 +89,8 @@ public sealed class TypeTestCodeFixProvider : CodeFixProvider
             if (UsesMultipleInheritance(source)
                 && model.ClassifyConversion(asExpression.Left, target, isExplicitInSource: true) is { Exists: true, IsUserDefined: true })
             {
-                return new Fix(
+                return CodeFixSupport.Edit(
+                    document,
                     $"Use the conversion to '{Display(target, asExpression)}'",
                     "MultipleInheritance.AsToCast",
                     new TextChange(asExpression.Span, $"({typeSyntax}){Operand(asExpression.Left)}"));
@@ -121,7 +101,7 @@ public sealed class TypeTestCodeFixProvider : CodeFixProvider
 
         // ------------------------------------------------------------------ CS8121: patterns
 
-        public Fix? FixPattern(SyntaxNode node)
+        public CodeAction? FixPattern(SyntaxNode node)
         {
             // 'case AmphibiousCar:' in a switch statement is a case label, not a pattern.
             if (node.FirstAncestorOrSelf<CaseSwitchLabelSyntax>() is { } label
@@ -155,16 +135,17 @@ public sealed class TypeTestCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        private Fix ObjectAnd(SyntaxNode pattern, ITypeSymbol patternType, bool wrap)
+        private CodeAction ObjectAnd(SyntaxNode pattern, ITypeSymbol patternType, bool wrap)
         {
             string title = $"Test through 'object' for the '{Display(patternType, pattern)}' that contains it";
             const string key = "MultipleInheritance.ObjectAnd";
             return wrap
-                ? new Fix(title, key, new TextChange(new TextSpan(pattern.SpanStart, 0), "(object and "), new TextChange(new TextSpan(pattern.Span.End, 0), ")"))
-                : new Fix(title, key, new TextChange(new TextSpan(pattern.SpanStart, 0), "object and "));
+                ? CodeFixSupport.Edit(document, title, key,
+                    new TextChange(new TextSpan(pattern.SpanStart, 0), "(object and "), new TextChange(new TextSpan(pattern.Span.End, 0), ")"))
+                : CodeFixSupport.Edit(document, title, key, new TextChange(new TextSpan(pattern.SpanStart, 0), "object and "));
         }
 
-        private Fix? SplitAnd(PatternSyntax failing)
+        private CodeAction? SplitAnd(PatternSyntax failing)
         {
             // The failing operand ('Boat', 'not Boat', '(Boat)'), then only 'and' and parentheses up to
             // the top of 'x is …'.
@@ -197,7 +178,8 @@ public sealed class TypeTestCodeFixProvider : CodeFixProvider
                 tests = $"({tests})";
             }
 
-            return new Fix(
+            return CodeFixSupport.Edit(
+                document,
                 $"Test each base of '{input}' separately ('&&')",
                 "MultipleInheritance.SplitAnd",
                 new TextChange(isPattern.Span, tests));
@@ -242,7 +224,7 @@ public sealed class TypeTestCodeFixProvider : CodeFixProvider
 
         // ------------------------------------------------------------------ MI0008: implicit downcast
 
-        public Fix? FixImplicitDowncast(SyntaxNode node)
+        public CodeAction? FixImplicitDowncast(SyntaxNode node)
         {
             if (node is not ExpressionSyntax expression
                 || model.GetTypeInfo(expression, ct).ConvertedType is not { } target)
@@ -251,7 +233,8 @@ public sealed class TypeTestCodeFixProvider : CodeFixProvider
             }
 
             string type = Display(target, expression);
-            return new Fix(
+            return CodeFixSupport.Edit(
+                document,
                 $"Add explicit cast to '{type}'",
                 "MultipleInheritance.AddCast",
                 new TextChange(expression.Span, $"({type}){Operand(expression)}"));

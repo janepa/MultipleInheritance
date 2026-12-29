@@ -25,8 +25,6 @@ namespace MultipleInheritance.CodeFixes;
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(GenericsCodeFixProvider)), Shared]
 public sealed class GenericsCodeFixProvider : CodeFixProvider
 {
-    private const string InheritsAttributeMetadataName = "MultipleInheritance.InheritsAttribute`1";
-
     public override ImmutableArray<string> FixableDiagnosticIds { get; } = ["CS0029", "CS0123", "CS0266", "CS0311", "CS0411", "CS1503"];
 
     public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
@@ -34,9 +32,7 @@ public sealed class GenericsCodeFixProvider : CodeFixProvider
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
         CancellationToken ct = context.CancellationToken;
-        SyntaxNode? root = await context.Document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
-        SemanticModel? model = await context.Document.GetSemanticModelAsync(ct).ConfigureAwait(false);
-        if (root is null || model?.Compilation.GetTypeByMetadataName(InheritsAttributeMetadataName) is null)
+        if (await CodeFixSupport.LoadAsync(context).ConfigureAwait(false) is not var (root, model))
         {
             return;
         }
@@ -92,7 +88,10 @@ public sealed class GenericsCodeFixProvider : CodeFixProvider
                 string typeArguments = $"<{string.Join(", ", arguments.Select(a => a!.ToMinimalDisplayString(model, call.SpanStart)))}>";
                 if (offered.Add(typeArguments))
                 {
-                    yield return Edit(document, $"Use '{name.Identifier.Text}{typeArguments}'", "MultipleInheritance.TypeArguments" + typeArguments,
+                    yield return CodeFixSupport.Edit(
+                        document,
+                        $"Use '{name.Identifier.Text}{typeArguments}'",
+                        "MultipleInheritance.TypeArguments" + typeArguments,
                         new TextChange(new TextSpan(name.Span.End, 0), typeArguments));
                 }
             }
@@ -110,7 +109,7 @@ public sealed class GenericsCodeFixProvider : CodeFixProvider
                 continue;
             }
 
-            foreach (INamedTypeSymbol found in DeclaredBases.OfHierarchy(type).OfType<INamedTypeSymbol>().SelectMany(b => b.SelfAndBaseTypes)
+            foreach (INamedTypeSymbol found in DeclaredBases.OfHierarchy(type).SelectMany(b => b.SelfAndBaseTypes)
                 .Where(b => SymbolEqualityComparer.Default.Equals(b.OriginalDefinition, parameter.OriginalDefinition)))
             {
                 yield return method.TypeParameters
@@ -143,9 +142,9 @@ public sealed class GenericsCodeFixProvider : CodeFixProvider
         if (((node as ArgumentSyntax)?.Expression ?? node) is ExpressionSyntax expression
             && ItemOf(model.GetTypeInfo(expression, ct).Type) is { } item
             && TargetType(model, expression, ct) is { } target && ItemOfCopy(target) is { } targetItem
-            && DeclaredBases.OfHierarchy(item).OfType<INamedTypeSymbol>().SelectMany(b => b.SelfAndBaseTypes).Any(b => SymbolEqualityComparer.Default.Equals(b, targetItem)))
+            && DeclaredBases.OfHierarchy(item).SelectMany(b => b.SelfAndBaseTypes).Any(b => SymbolEqualityComparer.Default.Equals(b, targetItem)))
         {
-            yield return Edit(document, $"Copy with '[.. {Shorten(expression.ToString())}]'", "MultipleInheritance.Copy",
+            yield return CodeFixSupport.Edit(document, $"Copy with '[.. {Shorten(expression.ToString())}]'", "MultipleInheritance.Copy",
                 new TextChange(new TextSpan(expression.SpanStart, 0), "[.. "), new TextChange(new TextSpan(expression.Span.End, 0), "]"));
         }
     }
@@ -208,7 +207,7 @@ public sealed class GenericsCodeFixProvider : CodeFixProvider
 
         string parameters = string.Join(", ", invoke.Parameters.Select(p => p.Name));
         string lambda = $"{(invoke.Parameters.Length == 1 ? parameters : $"({parameters})")} => {expression}({parameters})";
-        yield return Edit(document, $"Use '{lambda}'", "MultipleInheritance.Lambda", new TextChange(expression.Span, lambda));
+        yield return CodeFixSupport.Edit(document, $"Use '{lambda}'", "MultipleInheritance.Lambda", new TextChange(expression.Span, lambda));
     }
 
     /// <summary><c>car.Moored += Moor</c>.</summary>
@@ -219,7 +218,9 @@ public sealed class GenericsCodeFixProvider : CodeFixProvider
 
     private static IEnumerable<CodeAction> MoveBaseFirst(Solution solution, SemanticModel model, SyntaxNode node, CancellationToken ct)
     {
-        SymbolInfo info = model.GetSymbolInfo(node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is { } call && NameOf(call.Expression)?.Span.Contains(node.Span) == true ? call : node, ct);
+        // On the name of a called method, the call tells which method it is.
+        SyntaxNode use = node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is { } call && NameOf(call.Expression)?.Span.Contains(node.Span) == true ? call : node;
+        SymbolInfo info = model.GetSymbolInfo(use, ct);
         ISymbol? used = info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
         (ImmutableArray<ITypeParameterSymbol> parameters, ImmutableArray<ITypeSymbol> arguments) = used switch
         {
@@ -256,7 +257,7 @@ public sealed class GenericsCodeFixProvider : CodeFixProvider
             }
 
             // By name, as the compiler extension takes the other bases out of the list: only the first one binds as a base class.
-            BaseTypeSyntax? found = bases.Types.Skip(1).FirstOrDefault(b => DeclaredBases.OfHierarchy(type).OfType<INamedTypeSymbol>()
+            BaseTypeSyntax? found = bases.Types.Skip(1).FirstOrDefault(b => DeclaredBases.OfHierarchy(type)
                 .Any(e => e.Name == LastName(b.Type) && e.SelfAndBaseTypes.Contains(required, SymbolEqualityComparer.Default)));
             if (found is not null)
             {
@@ -284,9 +285,4 @@ public sealed class GenericsCodeFixProvider : CodeFixProvider
             new TextChange(first.Span, moved.ToString()),
             new TextChange(moved.Span, first.ToString())));
     }
-
-    private static CodeAction Edit(Document document, string title, string key, params TextChange[] changes) => CodeAction.Create(
-        title,
-        async ct => document.WithText((await document.GetTextAsync(ct).ConfigureAwait(false)).WithChanges(changes)),
-        key);
 }

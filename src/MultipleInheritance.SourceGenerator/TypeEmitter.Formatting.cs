@@ -5,11 +5,10 @@ using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using MultipleInheritance.Shared;
 
 namespace MultipleInheritance.SourceGenerator;
 
-/// <content>Types, parameters and attributes as C# text.</content>
+/// <content>Types, parameters and constraints as C# text.</content>
 internal static partial class TypeEmitter
 {
     private sealed partial class Builder
@@ -144,150 +143,6 @@ internal static partial class TypeEmitter
             _ => false,
         };
 
-        /// <summary>The attributes of a method, property or field that its forwarder repeats for libraries that read them by reflection.</summary>
-        private void EmitMetadataAttributes(CodeWriter w, ISymbol member)
-        {
-            AttributeTargets target = member is IMethodSymbol ? AttributeTargets.Method : AttributeTargets.Property;
-            foreach (AttributeData attribute in member.GetAttributes())
-            {
-                if (attribute.AttributeClass is { } type
-                    && IsForLibraries(attribute)
-                    && IsAccessible(attribute)
-                    && type.Name != "EditorBrowsableAttribute" // copied for every kind of member
-                    && IsFor(type, target))
-                {
-                    w.Line($"[{Format(attribute, type)}]");
-                }
-            }
-
-            // The weaver can repeat the others. A generated member in a reference assembly still has the mark.
-            IEnumerable<AttributeData> onParameters = member is IMethodSymbol method ? method.Parameters.SelectMany(p => p.GetAttributes()) : [];
-            if ((member.GetAttributes().Concat(onParameters).Any(a => IsForLibraries(a) && !IsAccessible(a)) || member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == RepeatAttributesName))
-                && member.ContainingType is { } declaring && _compilation.IsSymbolAccessibleWithin(declaring, _target))
-            {
-                w.Line($"[global::{RepeatAttributesName}(typeof({(declaring.IsGenericType ? declaring.ConstructUnboundGenericType() : declaring).ToDisplayString(KeyFormat)}))]");
-            }
-        }
-
-        private const string RepeatAttributesName = "MultipleInheritance.RepeatAttributesAttribute";
-
-        /// <summary>
-        /// The attributes of the base itself that lift a restriction from its methods (see <see cref="AttributeRules.IsPermission"/>).
-        /// The weaver adds all others to the target.
-        /// </summary>
-        private void EmitPermissions(CodeWriter w, BaseInfo b, IMethodSymbol method)
-        {
-            if (method is not { DeclaredAccessibility: Accessibility.Public, IsStatic: false })
-            {
-                return;
-            }
-
-            foreach (AttributeData attribute in b.Type.SelfAndBaseTypes.SelectMany(t => t.GetAttributes()))
-            {
-                if (attribute.AttributeClass is { } type
-                    && AttributeRules.IsPermission(type.SelfAndBaseTypes.Concat(type.AllInterfaces).Select(t => t.ToDisplayString()))
-                    && IsAccessible(attribute)
-                    && IsFor(type, AttributeTargets.Method)
-                    && !method.GetAttributes().Any(a => a.AttributeClass.IsSameAs(type)))
-                {
-                    w.Line($"[{Format(attribute, type)}]");
-                }
-            }
-        }
-
-        private static bool IsForLibraries(AttributeData attribute) =>
-            attribute.AttributeClass is { } type
-            && AttributeRules.IsForLibraries(type.ContainingNamespace is { IsGlobalNamespace: false } space ? space.ToDisplayString() : "");
-
-        private bool IsAccessible(AttributeData attribute) =>
-            attribute is { AttributeClass: { } type, AttributeConstructor: { } constructor }
-            && _compilation.IsSymbolAccessibleWithin(type, _target)
-            && _compilation.IsSymbolAccessibleWithin(constructor, _target)
-            && attribute.ConstructorArguments.Concat(attribute.NamedArguments.Select(a => a.Value)).All(IsAccessible);
-
-        private bool IsAccessible(TypedConstant constant) => constant.Kind switch
-        {
-            TypedConstantKind.Error => false,
-            TypedConstantKind.Array => constant.IsNull || constant.Values.All(IsAccessible),
-            TypedConstantKind.Type => constant.Value is not ITypeSymbol type || _compilation.IsSymbolAccessibleWithin(type, _target),
-            _ => true,
-        };
-
-        private static bool IsFor(INamedTypeSymbol attribute, AttributeTargets target)
-        {
-            foreach (INamedTypeSymbol type in attribute.SelfAndBaseTypes)
-            {
-                if (type.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == "AttributeUsageAttribute") is { ConstructorArguments: { Length: 1 } usage })
-                {
-                    return usage[0].Value is int targets && (targets & (int)target) != 0;
-                }
-            }
-
-            return true;
-        }
-
-        private readonly HashSet<string> _forwardedNames = [with(StringComparer.Ordinal)];
-
-        private void EmitAttributes(CodeWriter w, IEnumerable<AttributeData> attributes, string? target)
-        {
-            foreach (AttributeData attribute in attributes)
-            {
-                string? text = FormatAttribute(attribute);
-                if (text is not null)
-                {
-                    w.Line($"[{target}{text}]");
-                }
-            }
-        }
-
-        private string? FormatAttribute(AttributeData attribute)
-        {
-            INamedTypeSymbol? type = attribute.AttributeClass;
-            if (type is null)
-            {
-                return null;
-            }
-
-            string ns = type.ContainingNamespace?.ToDisplayString() ?? "";
-            // [Obsolete] too: a forwarder of an obsolete member is obsolete, so it warns its callers, not itself.
-            bool copy = (ns == "System.Diagnostics.CodeAnalysis" && !ExcludedCodeAnalysisAttributes.Contains(type.Name))
-                || (ns == "System.Runtime.CompilerServices" && CopiedCompilerServicesAttributes.Contains(type.Name))
-                || IsObsoleteAttribute(attribute)
-                // Calls stay out of builds without the symbol, and what the base hides from IntelliSense stays hidden.
-                || (ns == "System.Diagnostics" && type.Name == "ConditionalAttribute")
-                || (ns == "System.ComponentModel" && type.Name == "EditorBrowsableAttribute");
-            if (!copy)
-            {
-                return null;
-            }
-
-            // [MemberNotNull(nameof(Name))] is about the members of the base that the target has too.
-            if (type.Name is "MemberNotNullAttribute" or "MemberNotNullWhenAttribute"
-                && !attribute.ConstructorArguments.SelectMany(a => a.Kind == TypedConstantKind.Array ? a.Values.AsEnumerable() : [a])
-                    .All(a => a.Value is not string name || _forwardedNames.Contains(name)))
-            {
-                return null;
-            }
-
-            return Format(attribute, type);
-        }
-
-        private static string Format(AttributeData attribute, INamedTypeSymbol type)
-        {
-            IEnumerable<string> arguments = attribute.ConstructorArguments.Select(FormatConstant)
-                .Concat(attribute.NamedArguments.Select(a => $"{a.Key} = {FormatConstant(a.Value)}"));
-            string argumentList = string.Join(", ", arguments);
-            return type.ToDisplayString(KeyFormat) + (argumentList.Length > 0 ? $"({argumentList})" : "");
-        }
-
-        private static string FormatConstant(TypedConstant constant) =>
-            // ToCSharpString doesn't write 'global::', and a member called System may be in scope.
-            constant is { Kind: TypedConstantKind.Enum, IsNull: false } ? FormatDefaultValue(constant.Type!, constant.Value)
-            : constant is { Kind: TypedConstantKind.Type, Value: INamedTypeSymbol { IsUnboundGenericType: false } type } ? $"typeof({type.ToDisplayString(KeyFormat)})"
-            : constant is { Kind: TypedConstantKind.Array, IsNull: false }
-                ? $$"""new {{constant.Type!.ToDisplayString(KeyFormat)}} { {{string.Join(", ", constant.Values.Select(FormatConstant))}} }"""
-                : constant.ToCSharpString();
-
         private string FormatParameter(IParameterSymbol parameter)
         {
             var builder = new StringBuilder();
@@ -316,16 +171,7 @@ internal static partial class TypeEmitter
                 builder.Append("params ");
             }
 
-            builder.Append(parameter.RefKind switch
-            {
-                RefKind.Ref => "ref ",
-                RefKind.Out => "out ",
-                RefKind.In => "in ",
-                RefKind.RefReadOnlyParameter => "ref readonly ",
-                _ => "",
-            });
-
-            builder.Append(TypeText(parameter.Type)).Append(' ').Append(Escape(parameter.Name));
+            builder.Append(ParameterModifier(parameter.RefKind)).Append(TypeText(parameter.Type)).Append(' ').Append(Escape(parameter.Name));
             if (parameter.HasExplicitDefaultValue)
             {
                 builder.Append(" = ").Append(FormatDefaultValue(parameter.Type, parameter.ExplicitDefaultValue));
@@ -333,6 +179,15 @@ internal static partial class TypeEmitter
 
             return builder.ToString();
         }
+
+        private static string ParameterModifier(RefKind kind) => kind switch
+        {
+            RefKind.Ref => "ref ",
+            RefKind.Out => "out ",
+            RefKind.In => "in ",
+            RefKind.RefReadOnlyParameter => "ref readonly ",
+            _ => "",
+        };
 
         /// <param name="name">What the parameter is called in the generated code, if not as in the original.</param>
         private static string FormatArgument(IParameterSymbol parameter, string? name = null) =>
@@ -352,10 +207,6 @@ internal static partial class TypeEmitter
             {
                 return "default";
             }
-
-            ITypeSymbol valueType = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
-                ? nullable.TypeArguments[0]
-                : type;
 
             switch (value)
             {
@@ -389,7 +240,7 @@ internal static partial class TypeEmitter
             };
 
             // A constant cast keeps the literal a compile-time constant of the right type (enums too).
-            return $"({valueType.ToDisplayString(KeyFormat)})({literal})";
+            return $"({type.WithoutNullable.ToDisplayString(KeyFormat)})({literal})";
         }
 
         private static string RefReturnModifier(RefKind kind) => kind switch
@@ -514,5 +365,18 @@ internal static partial class TypeEmitter
         /// <summary>Contextual keywords too: <c>class @record</c>, or <c>field</c> inside a property.</summary>
         private static string Escape(string name) =>
             SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None || SyntaxFacts.GetContextualKeywordKind(name) != SyntaxKind.None ? $"@{name}" : name;
+
+        /// <summary>What a declaration of the method has between its modifiers and its constraints: <c>int Load(string name)</c>.</summary>
+        /// <param name="name">What it's called there, <c>Load</c> or <c>global::ICargo.Load</c>.</param>
+        private string MethodSignature(IMethodSymbol method, string name) =>
+            $"{RefReturnModifier(method.RefKind)}{TypeText(method.ReturnType)} {name}{TypeParameterList(method.TypeParameters)}({ParameterList(method.Parameters)})";
+
+        /// <summary>What a declaration has as the name of the property: <c>Speed</c> or <c>this[int index]</c>.</summary>
+        private string PropertyName(IPropertySymbol property) =>
+            property.IsIndexer ? $"this[{ParameterList(property.Parameters)}]" : Escape(property.Name);
+
+        private string ParameterList(IEnumerable<IParameterSymbol> parameters) => string.Join(", ", parameters.Select(FormatParameter));
+
+        private static string ArgumentList(IEnumerable<IParameterSymbol> parameters) => string.Join(", ", parameters.Select(p => FormatArgument(p)));
     }
 }

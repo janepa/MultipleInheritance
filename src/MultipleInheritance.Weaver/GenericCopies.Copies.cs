@@ -17,12 +17,13 @@ internal sealed partial class GenericCopies
         }
 
         var copies = new List<(TypeDefinition Original, TypeDefinition Copy, Parameters Parameters)>();
+
+        // All types first, then all signatures, then the bodies: each refers to the ones before.
         Declare(root, root.DeclaringType, CopyName(root.Name));
         TypeDefinition rootCopy = copies[0].Copy;
         Need(rootCopy);
         In(null, CopyThatContains(rootCopy), Fill);
 
-        // All types first, then all signatures, then the bodies: each refers to the ones before.
         void Declare(TypeDefinition original, TypeDefinition? outer, string name)
         {
             var copy = new TypeDefinition(original.Namespace, name, original.Attributes) { PackingSize = original.PackingSize, ClassSize = original.ClassSize };
@@ -42,22 +43,12 @@ internal sealed partial class GenericCopies
             foreach ((TypeDefinition original, TypeDefinition copy, Parameters parameters) in copies)
             {
                 CopyConstraints(original, parameters, loosen: true);
-                foreach (FieldDefinition field in original.Fields)
-                {
-                    var newField = new FieldDefinition(field.Name, field.Attributes, Map(field.FieldType, parameters)) { InitialValue = field.InitialValue };
-                    if (field.HasConstant)
-                    {
-                        newField.Constant = field.Constant;
-                    }
-
-                    copy.Fields.Add(newField);
-                    CopyAttributes(field, newField);
-                }
+                CopyFields(original, copy, parameters);
             }
 
             foreach ((TypeDefinition original, TypeDefinition copy, Parameters parameters) in copies)
             {
-                foreach (MethodDefinition method in original.Methods.Where(m => !m.Name.EndsWith(Suffix, StringComparison.Ordinal)).ToList())
+                foreach (MethodDefinition method in original.Methods.Where(m => !m.Name.EndsWith(SharedNames.CopySuffix, StringComparison.Ordinal)).ToList())
                 {
                     CopyMember(method, copy, parameters);
                 }
@@ -71,26 +62,7 @@ internal sealed partial class GenericCopies
                     copy.Interfaces.Add(new InterfaceImplementation(Map(implementation.InterfaceType, parameters)));
                 }
 
-                foreach (PropertyDefinition property in original.Properties)
-                {
-                    var newProperty = new PropertyDefinition(property.Name, property.Attributes, Map(property.PropertyType, parameters))
-                    {
-                        GetMethod = property.GetMethod is null ? null : _members[(copy, property.GetMethod)],
-                        SetMethod = property.SetMethod is null ? null : _members[(copy, property.SetMethod)],
-                    };
-                    copy.Properties.Add(newProperty);
-                    CopyAttributes(property, newProperty);
-                }
-
-                foreach (EventDefinition @event in original.Events)
-                {
-                    copy.Events.Add(new EventDefinition(@event.Name, @event.Attributes, Map(@event.EventType, parameters))
-                    {
-                        AddMethod = _members[(copy, @event.AddMethod)],
-                        RemoveMethod = _members[(copy, @event.RemoveMethod)],
-                    });
-                }
-
+                CopyPropertiesAndEvents(original, copy, parameters);
                 CopyAttributes(original, copy);
 
                 // It has to be public for other projects, but code that looks through an assembly for types to register
@@ -100,6 +72,45 @@ internal sealed partial class GenericCopies
                     AddAttribute(copy, "System.Runtime.CompilerServices", "CompilerGeneratedAttribute");
                 }
             }
+        }
+    }
+
+    private void CopyFields(TypeDefinition original, TypeDefinition copy, Parameters parameters)
+    {
+        foreach (FieldDefinition field in original.Fields)
+        {
+            var newField = new FieldDefinition(field.Name, field.Attributes, Map(field.FieldType, parameters)) { InitialValue = field.InitialValue };
+            if (field.HasConstant)
+            {
+                newField.Constant = field.Constant;
+            }
+
+            copy.Fields.Add(newField);
+            CopyAttributes(field, newField);
+        }
+    }
+
+    /// <summary>After the methods, which are copied already.</summary>
+    private void CopyPropertiesAndEvents(TypeDefinition original, TypeDefinition copy, Parameters parameters)
+    {
+        foreach (PropertyDefinition property in original.Properties)
+        {
+            var newProperty = new PropertyDefinition(property.Name, property.Attributes, Map(property.PropertyType, parameters))
+            {
+                GetMethod = property.GetMethod is null ? null : _members[(copy, property.GetMethod)],
+                SetMethod = property.SetMethod is null ? null : _members[(copy, property.SetMethod)],
+            };
+            copy.Properties.Add(newProperty);
+            CopyAttributes(property, newProperty);
+        }
+
+        foreach (EventDefinition @event in original.Events)
+        {
+            copy.Events.Add(new EventDefinition(@event.Name, @event.Attributes, Map(@event.EventType, parameters))
+            {
+                AddMethod = _members[(copy, @event.AddMethod)],
+                RemoveMethod = _members[(copy, @event.RemoveMethod)],
+            });
         }
     }
 
@@ -129,7 +140,7 @@ internal sealed partial class GenericCopies
             return existing;
         }
 
-        MethodDefinition copy = NewMethod(original, original.Name + Suffix);
+        MethodDefinition copy = NewMethod(original, original.Name + SharedNames.CopySuffix);
         original.DeclaringType.Methods.Add(copy);
         _methods.Add(original, copy);
         _originals.Add(copy, original);
@@ -216,7 +227,7 @@ internal sealed partial class GenericCopies
             ancestor.IsInterface ? type.Implements(ancestor.FullName) : type.DerivesFrom(ancestor.FullName);
 
         bool IsSame(MethodDefinition other) =>
-            !other.Name.EndsWith(Suffix, StringComparison.Ordinal)
+            !other.Name.EndsWith(SharedNames.CopySuffix, StringComparison.Ordinal)
             && (other.Name == method.Name || other.Overrides.Any(o => o.Name == method.Name) || method.Overrides.Any(o => o.Name == other.Name))
             && other.GenericParameters.Count == method.GenericParameters.Count && other.Parameters.Count == method.Parameters.Count
             && other.Parameters.Zip(method.Parameters, (x, y) => IsSameParameter(x.ParameterType, y.ParameterType)).All(same => same);
@@ -224,7 +235,7 @@ internal sealed partial class GenericCopies
         // In a class that derives from 'Yard<Boat>', a parameter of type T is a Boat.
         static bool IsSameParameter(TypeReference x, TypeReference y)
         {
-            string first = BaseCreation.Name(x, null), second = BaseCreation.Name(y, null);
+            string first = x.SignatureName(null), second = y.SignatureName(null);
             return first == second || MentionsParameterOfType(first) || MentionsParameterOfType(second);
         }
 
@@ -323,43 +334,49 @@ internal sealed partial class GenericCopies
             return;
         }
 
+        // Queued twice, because the body itself is only put in the queue after this.
         _work.Enqueue(() => _work.Enqueue(() =>
         {
             foreach (CustomAttribute attribute in original.CustomAttributes)
             {
-                // Those that InheritedAttributes added have no bytes yet.
-                if (attribute.GetBlob() is { Length: > 0 } bytes
-                    && !attribute.ConstructorArguments.Concat(attribute.Fields.Concat(attribute.Properties).Select(n => n.Argument)).Any(HasType))
-                {
-                    var same = new CustomAttribute(attribute.Constructor, bytes);
-                    copy.CustomAttributes.Add(same);
-                    same.Constructor = Map(same.Constructor, NoParameters);
-                    continue;
-                }
-
-                var newAttribute = new CustomAttribute(attribute.Constructor);
-                foreach (CustomAttributeArgument argument in attribute.ConstructorArguments)
-                {
-                    bool isCopied = argument.Value is TypeReference { HasGenericParameters: true } type && type.TryResolve() is { } definition && _types.ContainsKey((definition, definition));
-                    newAttribute.ConstructorArguments.Add(isCopied
-                        ? new CustomAttributeArgument(argument.Type, _types[(((TypeReference)argument.Value).Resolve(), ((TypeReference)argument.Value).Resolve())])
-                        : argument);
-                }
-
-                foreach (CustomAttributeNamedArgument property in attribute.Properties)
-                {
-                    newAttribute.Properties.Add(property);
-                }
-
-                foreach (CustomAttributeNamedArgument field in attribute.Fields)
-                {
-                    newAttribute.Fields.Add(field);
-                }
-
-                copy.CustomAttributes.Add(newAttribute);
-                Redirect(newAttribute);
+                CopyAttribute(attribute, copy);
             }
         }));
+    }
+
+    private void CopyAttribute(CustomAttribute attribute, ICustomAttributeProvider copy)
+    {
+        // Those that InheritedAttributes added have no bytes yet.
+        if (attribute.GetBlob() is { Length: > 0 } bytes
+            && !attribute.ConstructorArguments.Concat(attribute.Fields.Concat(attribute.Properties).Select(n => n.Argument)).Any(HasType))
+        {
+            var same = new CustomAttribute(attribute.Constructor, bytes);
+            copy.CustomAttributes.Add(same);
+            same.Constructor = Map(same.Constructor, NoParameters);
+            return;
+        }
+
+        var newAttribute = new CustomAttribute(attribute.Constructor);
+        foreach (CustomAttributeArgument argument in attribute.ConstructorArguments)
+        {
+            TypeDefinition? copiedType = argument.Value is TypeReference { HasGenericParameters: true } type && type.TryResolve() is { } definition
+                ? _types.GetValueOrDefault((definition, definition))
+                : null;
+            newAttribute.ConstructorArguments.Add(copiedType is null ? argument : new CustomAttributeArgument(argument.Type, copiedType));
+        }
+
+        foreach (CustomAttributeNamedArgument property in attribute.Properties)
+        {
+            newAttribute.Properties.Add(property);
+        }
+
+        foreach (CustomAttributeNamedArgument field in attribute.Fields)
+        {
+            newAttribute.Fields.Add(field);
+        }
+
+        copy.CustomAttributes.Add(newAttribute);
+        Redirect(newAttribute);
     }
 
     private static bool HasType(CustomAttributeArgument argument) => argument.Value switch
@@ -426,93 +443,6 @@ internal sealed partial class GenericCopies
 
         CopyDebugInformation(original, copy);
         new Conversions(this, copy, ofCollections: false).Insert();
-    }
-
-    /// <summary>The lines, the names of the variables, and what a debugger needs to step over an <c>await</c>.</summary>
-    private void CopyDebugInformation(MethodDefinition original, MethodDefinition copy)
-    {
-        MethodDebugInformation from = original.DebugInformation, to = copy.DebugInformation;
-
-        // The original may be a copy itself, with casts that have no offset yet. The instructions before them do.
-        var byOffset = new Dictionary<int, Instruction>();
-        foreach ((Instruction before, Instruction after) in original.Body.Instructions.Zip(copy.Body.Instructions))
-        {
-            byOffset.TryAdd(before.Offset, after);
-        }
-
-        foreach (SequencePoint line in from.SequencePoints)
-        {
-            if (byOffset.TryGetValue(line.Offset, out Instruction? instruction))
-            {
-                to.SequencePoints.Add(new SequencePoint(instruction, line.Document)
-                {
-                    StartLine = line.StartLine,
-                    StartColumn = line.StartColumn,
-                    EndLine = line.EndLine,
-                    EndColumn = line.EndColumn,
-                });
-            }
-        }
-
-        to.Scope = from.Scope is null ? null : CopyScope(from.Scope);
-        if (from.StateMachineKickOffMethod is { } start && copy.DeclaringType.DeclaringType is { } outer)
-        {
-            MethodDefinition? member = outer == start.DeclaringType ? start : _members.GetValueOrDefault((outer, start));
-            to.StateMachineKickOffMethod = member is null ? null : _methods.GetValueOrDefault(member) ?? (member == start ? null : member);
-        }
-
-        foreach (CustomDebugInformation information in original.CustomDebugInformations)
-        {
-            switch (information)
-            {
-                case StateMachineScopeDebugInformation scopes:
-                    var newScopes = new StateMachineScopeDebugInformation();
-                    foreach (StateMachineScope scope in scopes.Scopes)
-                    {
-                        if (byOffset.TryGetValue(scope.Start.Offset, out Instruction? first))
-                        {
-                            newScopes.Scopes.Add(new StateMachineScope(first, scope.End.IsEndOfMethod ? null : byOffset.GetValueOrDefault(scope.End.Offset)));
-                        }
-                    }
-
-                    copy.CustomDebugInformations.Add(newScopes);
-                    break;
-                case AsyncMethodBodyDebugInformation async:
-                    var newAsync = async.CatchHandler.Offset >= 0 && byOffset.TryGetValue(async.CatchHandler.Offset, out Instruction? handler)
-                        ? new AsyncMethodBodyDebugInformation(handler)
-                        : new AsyncMethodBodyDebugInformation();
-                    foreach ((InstructionOffset yield, InstructionOffset resume) in async.Yields.Zip(async.Resumes))
-                    {
-                        newAsync.Yields.Add(new InstructionOffset(byOffset[yield.Offset]));
-                        newAsync.Resumes.Add(new InstructionOffset(byOffset[resume.Offset]));
-                        newAsync.ResumeMethods.Add(copy);
-                    }
-
-                    copy.CustomDebugInformations.Add(newAsync);
-                    break;
-            }
-        }
-
-        ScopeDebugInformation CopyScope(ScopeDebugInformation scope)
-        {
-            var newScope = new ScopeDebugInformation(byOffset[scope.Start.Offset], scope.End.IsEndOfMethod ? null : byOffset.GetValueOrDefault(scope.End.Offset)) { Import = scope.Import };
-            foreach (VariableDebugInformation variable in scope.Variables)
-            {
-                newScope.Variables.Add(new VariableDebugInformation(copy.Body.Variables[variable.Index], variable.Name) { Attributes = variable.Attributes });
-            }
-
-            foreach (ConstantDebugInformation constant in scope.Constants)
-            {
-                newScope.Constants.Add(constant);
-            }
-
-            foreach (ScopeDebugInformation nested in scope.Scopes)
-            {
-                newScope.Scopes.Add(CopyScope(nested));
-            }
-
-            return newScope;
-        }
     }
 
     private void ThrowNotSupported(MethodDefinition method, string message)
