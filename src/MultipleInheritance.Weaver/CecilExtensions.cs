@@ -87,13 +87,35 @@ internal static class CecilExtensions
         /// <summary>The same method as a member of <paramref name="declaring"/>, such as its type with type arguments.</summary>
         public MethodReference WithDeclaringType(TypeReference declaring)
         {
-            var reference = new MethodReference(method.Name, method.ReturnType, declaring) { HasThis = method.HasThis };
+            var reference = new MethodReference(method.Name, method.ReturnType, declaring)
+            {
+                HasThis = method.HasThis,
+                ExplicitThis = method.ExplicitThis,
+                CallingConvention = method.CallingConvention,
+            };
+            foreach (GenericParameter parameter in method.GenericParameters)
+            {
+                reference.GenericParameters.Add(new GenericParameter(parameter.Name, reference));
+            }
+
             foreach (ParameterDefinition parameter in method.Parameters)
             {
                 reference.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
             }
 
             return reference;
+        }
+    }
+
+    extension(MethodDefinition method)
+    {
+        /// <summary>Replaces the method's code, and its debug information, by what is written next.</summary>
+        public ILProcessor StartNewBody()
+        {
+            method.Body = new MethodBody(method);
+            method.DebugInformation.SequencePoints.Clear();
+            method.DebugInformation.Scope = null;
+            return method.Body.GetILProcessor();
         }
     }
 

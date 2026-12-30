@@ -57,8 +57,9 @@ public sealed class PassedBaseAnalyzer : DiagnosticAnalyzer
 
             // In the type itself, the compiler extension lets an override override nothing that C# sees.
             ISymbol? overridden = type.GetMembers()
-                .Select(m => isOwn ? (m.IsOverride && Overridden(m) is null ? FindVirtual(embedded, m) : null)
-                    : Overridden(m) is { } o && o.OriginalDefinition.ContainingType.IsSameAs(embedding.OriginalDefinition) ? FindVirtual(embedded, o)
+                .Where(m => m is not IMethodSymbol { AssociatedSymbol: not null }) // the property or event is a member too
+                .Select(m => isOwn ? (m.OverridesNothing ? FindVirtual(embedded, m) : null)
+                    : m.OverriddenMember is { } o && o.OriginalDefinition.ContainingType.IsSameAs(embedding.OriginalDefinition) ? FindVirtual(embedded, o)
                     : null)
                 .FirstOrDefault(m => m is not null);
             if (overridden is not null)
@@ -93,21 +94,12 @@ public sealed class PassedBaseAnalyzer : DiagnosticAnalyzer
         _ => false,
     };
 
-    private static ISymbol? Overridden(ISymbol member) => member switch
-    {
-        IMethodSymbol { MethodKind: MethodKind.Ordinary } m => m.OverriddenMethod,
-        IPropertySymbol p => p.OverriddenProperty,
-        IEventSymbol e => e.OverriddenEvent,
-        _ => null,
-    };
-
     /// <summary>The virtual member of the embedded base that the generated <paramref name="member"/> stands for.</summary>
     private static ISymbol? FindVirtual(INamedTypeSymbol embedded, ISymbol member)
     {
         foreach (INamedTypeSymbol type in embedded.SelfAndBaseTypes.ExceptObject)
         {
-            ISymbol? found = type.GetMembers(member.Name).FirstOrDefault(m => m.Kind == member.Kind && !m.IsStatic
-                && (m as IMethodSymbol)?.Parameters.Length == (member as IMethodSymbol)?.Parameters.Length);
+            ISymbol? found = type.GetMembers(member.Name).FirstOrDefault(m => !m.IsStatic && Signatures.AreSame(m, member));
             if (found is not null)
             {
                 return found.IsVirtual || found.IsOverride ? found : null;

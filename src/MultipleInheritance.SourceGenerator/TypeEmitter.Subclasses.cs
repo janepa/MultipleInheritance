@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using static MultipleInheritance.Signatures;
 
 namespace MultipleInheritance.SourceGenerator;
 
@@ -479,7 +480,7 @@ internal static partial class TypeEmitter
             void EmitInitializer(string access, string method, string setter, string target)
             {
                 w.Line();
-                w.Line($"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = {SymbolDisplay.FormatLiteral(setter, quote: true)})]");
+                w.Line(UnsafeAccessorAttribute("Method", setter));
                 w.Line($"{access} static extern void {method}({target} target, {type} value);");
             }
 
@@ -532,7 +533,7 @@ internal static partial class TypeEmitter
         private void EmitOwnCall(CodeWriter w, string name, string method, string returns, IEnumerable<IParameterSymbol> parameters, string constraints, string more = "")
         {
             w.Line();
-            w.Line($"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = {SymbolDisplay.FormatLiteral(method, quote: true)})]");
+            w.Line(UnsafeAccessorAttribute("Method", method));
             w.Line($"private static extern {returns} {name}({TargetSelfName} target{string.Concat(parameters.Select(p => ", " + CreatingParameter(p)))}{more}){constraints};");
         }
 

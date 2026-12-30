@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 
@@ -58,6 +59,23 @@ public static class CompilerExtension
 
     /// <summary>Why the compiler could not be extended, when <see cref="IsApplied"/> is false after <see cref="Apply"/>.</summary>
     public static string? FailureReason { get; private set; }
+
+    /// <summary>The first unexpected exception in a patch. The tests check that there is none.</summary>
+    internal static Exception? SwallowedException { get; private set; }
+
+    /// <summary>
+    /// For the <c>catch</c> of a patch. It accepts every exception, because the compiler has to go on, with C#'s own rules.
+    /// Without this, a bug in a patch would only show as one of C#'s errors.
+    /// </summary>
+    internal static bool IsSwallowed(Exception exception)
+    {
+        if (exception is not OperationCanceledException and not TargetInvocationException { InnerException: OperationCanceledException })
+        {
+            SwallowedException ??= exception;
+        }
+
+        return true;
+    }
 
     /// <summary>Extends the compiler loaded in this process. Safe to call any number of times, from any thread.</summary>
     public static void Apply()

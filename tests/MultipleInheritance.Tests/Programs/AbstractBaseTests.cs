@@ -263,7 +263,7 @@ public sealed class AbstractBaseTests : ProgramTests
         """);
 
     [Fact]
-    public Task ForgottenOverrideKeyword() => Reports("MI0020", """
+    public Task ForgottenOverrideKeyword() => Reports("MI0020 MI0020 MI0020", """
         public class Named
         {
             public virtual string Id() => "named";
@@ -319,7 +319,7 @@ public sealed class AbstractBaseTests : ProgramTests
         """);
 
     [Fact]
-    public Task NewOnAMemberThatHidesNothing() => Reports("CS0109", """
+    public Task NewOnAMemberThatHidesNothing() => Reports("CS0109 CS0109", """
         public class Named { public virtual string Id() => "named"; }
         public partial class X : Car, Named { public new string Other() => "x"; public new string Id(int n) => "x"; }
         """);
@@ -360,7 +360,7 @@ public sealed class AbstractBaseTests : ProgramTests
         """);
 
     [Fact]
-    public Task InitAccessor_MustMatch() => Reports("CS0115 MI0012", """
+    public Task InitAccessor_MustMatch() => Reports("CS0115 CS0115 MI0012 MI0012", """
         public class B { public virtual int P { get; init; } public virtual int Q { get; set; } }
 
         public partial class X : Car, B
@@ -371,7 +371,7 @@ public sealed class AbstractBaseTests : ProgramTests
         """);
 
     [Fact]
-    public Task MoreSpecificReturnType_NotForValuesOrSetters() => Reports("CS0115 MI0012", """
+    public Task MoreSpecificReturnType_NotForValuesOrSetters() => Reports("CS0115 CS0115 CS0115 MI0012 MI0012 MI0012", """
         public class B
         {
             public virtual object M() => "";
@@ -416,7 +416,7 @@ public sealed class AbstractBaseTests : ProgramTests
         """);
 
     [Fact]
-    public Task OverrideWithoutTheSetter() => Reports("MI0021", """
+    public Task OverrideWithoutTheSetter() => Reports("MI0021 MI0021 MI0021", """
         public class B
         {
             public virtual int P { get; set; } = 1;

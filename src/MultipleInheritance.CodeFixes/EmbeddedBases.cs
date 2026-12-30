@@ -126,11 +126,8 @@ internal static class EmbeddedBases
 
     public static string Signature(ISymbol member) => member switch
     {
-        IMethodSymbol method => $"{method.Name}`{method.Arity}(" + string.Join(",", method.Parameters.Select(p => $"{p.RefKind} {ParameterTypeKey(p.Type)}")) + ")",
-        IPropertySymbol { IsIndexer: true } indexer => $"this[{string.Join(",", indexer.Parameters.Select(p => ParameterTypeKey(p.Type)))}]",
+        IMethodSymbol method => Signatures.MethodKey(method),
+        IPropertySymbol { IsIndexer: true } indexer => "this" + Signatures.IndexerKey(indexer),
         _ => member.Name,
     };
-
-    private static string ParameterTypeKey(ITypeSymbol type) =>
-        type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } t ? $"!!{t.Ordinal}" : type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 }

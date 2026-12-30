@@ -58,7 +58,7 @@ internal static partial class Patches
         try
         {
             if (__state < 0 || Bag(diagnostics) is not { } bag
-                || _publicSymbol.GetValue(__instance) is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } target
+                || PublicSymbol(__instance) is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } target
                 || _declaringCompilation.GetValue(__instance) is not CSharpCompilation compilation
                 || compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute) is null
                 || !CompilerExtension.IsEnabled(compilation))
@@ -68,7 +68,7 @@ internal static partial class Patches
 
             RemoveErrors(bag, __state, d => IsEmbeddedBaseError(d, target));
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: the errors stay
         }
@@ -104,7 +104,7 @@ internal static partial class Patches
         && baseClass.IsSameAs(AsSymbol(args[2]));
 
     private static ISymbol? AsSymbol(object? argument) =>
-        argument as ISymbol ?? (argument is not null && _publicSymbol.DeclaringType!.IsInstanceOfType(argument) ? _publicSymbol.GetValue(argument) as ISymbol : null);
+        argument as ISymbol ?? (argument is not null && _publicSymbol.DeclaringType!.IsInstanceOfType(argument) ? PublicSymbol(argument) as ISymbol : null);
 
     /// <summary>
     /// A diagnostic resolved later (an obsolete check): resolving it now would look at attributes, which may need

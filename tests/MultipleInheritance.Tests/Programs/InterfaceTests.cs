@@ -296,7 +296,7 @@ public sealed class InterfaceTests : ProgramTests
         """);
 
     [Fact]
-    public Task BaseThatNobodyDisposes_IsReported() => Reports("MI0016", """
+    public Task BaseThatNobodyDisposes_IsReported() => Reports("MI0016 MI0016", """
         public class Door : IDisposable { public string Log = ""; public virtual void Dispose() => Log += "door"; }
         public class Lamp : IDisposable { public string Light = ""; void IDisposable.Dispose() => Light += "lamp"; }
         public partial class Dark : Door, Lamp { }

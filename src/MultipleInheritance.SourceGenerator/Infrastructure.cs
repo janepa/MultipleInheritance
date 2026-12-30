@@ -23,8 +23,6 @@ namespace MultipleInheritance.SourceGenerator
 
         public static EquatableArray<T> Empty => default;
 
-        public int Count => _items?.Length ?? 0;
-
         public bool Equals(EquatableArray<T> other) =>
             (_items ?? []).SequenceEqual(other._items ?? []);
 

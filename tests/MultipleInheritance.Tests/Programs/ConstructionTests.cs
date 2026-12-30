@@ -302,4 +302,15 @@ public sealed class ConstructionTests : ProgramTests
             }
         }
         """);
+
+    [Fact]
+    public Task ConstructorsWithTuplesThatOnlyDifferInNames() => Compiles("""
+        public class Van((int X, int Y) size) { public int Width => size.X; }
+
+        public partial class Camper : Van, Boat
+        {
+            public Camper(string s) : base((1, 2)) { }
+            public Camper(Boat boat, (int A, int B) size) : base(size) { }
+        }
+        """);
 }

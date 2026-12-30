@@ -30,20 +30,37 @@ internal static partial class TypeEmitter
 
     private sealed partial class Builder
     {
-        /// <summary>The attributes of a method, property or field that its forwarder repeats for libraries that read them by reflection.</summary>
+        /// <summary>The attributes that every kind of generated member repeats: for the compiler and the IDE, and for libraries.</summary>
+        private void EmitMemberAttributes(CodeWriter w, ISymbol member)
+        {
+            EmitAttributes(w, member.GetAttributes(), null);
+            EmitMetadataAttributes(w, member);
+        }
+
+        /// <summary>The attributes that a member repeats for libraries that read them by reflection. A field is a property in the target.</summary>
         private void EmitMetadataAttributes(CodeWriter w, ISymbol member)
         {
-            AttributeTargets target = member is IMethodSymbol ? AttributeTargets.Method : AttributeTargets.Property;
+            AttributeTargets target = member switch
+            {
+                IMethodSymbol => AttributeTargets.Method,
+                IEventSymbol => AttributeTargets.Event,
+                _ => AttributeTargets.Property,
+            };
             foreach (AttributeData attribute in member.GetAttributes())
             {
                 if (attribute.AttributeClass is { } type
                     && IsForLibraries(attribute)
                     && IsAccessible(attribute)
-                    && type.Name != "EditorBrowsableAttribute" // copied for every kind of member
+                    && type.Name != "EditorBrowsableAttribute" // EmitAttributes repeats it
                     && IsFor(type, target))
                 {
                     w.Line($"[{Format(attribute, type)}]");
                 }
+            }
+
+            if (member is IEventSymbol)
+            {
+                return;
             }
 
             // The weaver can repeat the others. A generated member in a reference assembly still has the mark.

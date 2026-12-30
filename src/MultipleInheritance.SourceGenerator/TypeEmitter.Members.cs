@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using static MultipleInheritance.Signatures;
 
 namespace MultipleInheritance.SourceGenerator;
 
@@ -64,31 +65,20 @@ internal static partial class TypeEmitter
             var candidates = new List<Candidate>();
             foreach (BaseInfo info in bases)
             {
-                info.Members.AddRange(CollectCandidates(info));
+                info.Members.AddRange(CollectCandidates(info, restricted: false));
                 candidates.AddRange(info.Members);
             }
 
             (HashSet<string> ambiguousKeys, HashSet<string> ambiguousNames) = FindAmbiguities(candidates, existing);
             var accessors = new HashSet<string>(
-                candidates.Where(c => c.Kind == CandidateKind.Other).Select(c => c.Name).Concat(existing.OtherNames).SelectMany(n => AccessorPrefixes.Select(p => p + n)),
+                candidates.Where(c => c.Kind == CandidateKind.Other).SelectMany(c => MemberSet.AccessorPrefixes.Select(p => p + c.Name)),
                 StringComparer.Ordinal);
             var selected = new List<Candidate>();
             foreach (Candidate candidate in candidates)
             {
-                if (ambiguousKeys.Contains(IdOf(candidate)) || ambiguousNames.Contains(candidate.Name))
-                {
-                    continue;
-                }
-
-                bool clashes = candidate.Kind switch
-                {
-                    CandidateKind.Method => existing.MethodKeys.Contains(candidate.Key) || existing.OtherNames.Contains(candidate.Name) || accessors.Contains(candidate.Name),
-                    CandidateKind.Indexer => existing.IndexerKeys.Contains(candidate.Key),
-                    // A property 'Speed' is also the methods 'get_Speed' and 'set_Speed' (CS0082).
-                    _ => existing.Contains(candidate.Name) || AccessorPrefixes.Any(p => existing.MethodNames.Contains(p + candidate.Name)),
-                };
-
-                if (!clashes)
+                bool isAmbiguous = ambiguousKeys.Contains(IdOf(candidate)) || ambiguousNames.Contains(candidate.Name);
+                bool isAccessorOfOther = candidate.Kind == CandidateKind.Method && accessors.Contains(candidate.Name);
+                if (!isAmbiguous && !isAccessorOfOther && !existing.ClashesWith(candidate))
                 {
                     selected.Add(candidate);
                 }
@@ -195,7 +185,7 @@ internal static partial class TypeEmitter
             var candidates = new List<Candidate>();
             foreach (BaseInfo info in bases)
             {
-                List<Candidate> members = CollectRestrictedCandidates(info).ToList();
+                List<Candidate> members = CollectCandidates(info, restricted: true).ToList();
                 info.Members.AddRange(members.Where(c => !c.Symbol.IsStatic));
                 candidates.AddRange(members);
             }
@@ -216,14 +206,7 @@ internal static partial class TypeEmitter
                     bool ambiguous = name.Any(c => c.Base != candidate.Base
                         && (!onlyMethods || c.Key == candidate.Key)
                         && !(c.Symbol.IsStatic && c.Symbol.IsSameAs(candidate.Symbol)));
-                    bool clashes = candidate.Kind switch
-                    {
-                        CandidateKind.Method => taken.MethodKeys.Contains(candidate.Key) || taken.OtherNames.Contains(candidate.Name)
-                            || AccessorPrefixes.Any(p => candidate.Name.StartsWith(p, StringComparison.Ordinal) && taken.OtherNames.Contains(candidate.Name.Substring(p.Length))),
-                        CandidateKind.Indexer => taken.IndexerKeys.Contains(candidate.Key),
-                        _ => taken.Contains(candidate.Name) || AccessorPrefixes.Any(p => taken.MethodNames.Contains(p + candidate.Name)),
-                    };
-                    if (!ambiguous && !clashes)
+                    if (!ambiguous && !taken.ClashesWith(candidate))
                     {
                         selected.Add(candidate);
                         taken.Add(candidate.Symbol);
@@ -236,28 +219,6 @@ internal static partial class TypeEmitter
 
         /// <summary>Whether <see cref="SelectRestrictedMembers"/> is about the member.</summary>
         private static bool IsRestricted(ISymbol member) => member.IsStatic || member.DeclaredAccessibility != Accessibility.Public;
-
-        private IEnumerable<Candidate> CollectRestrictedCandidates(BaseInfo info)
-        {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (INamedTypeSymbol type in info.Type.SelfAndBaseTypes.ExceptRootTypes)
-            {
-                IEnumerable<Candidate> members = type.GetMembers()
-                    .Where(m => IsRestricted(m) && CanForwardRestricted(m) && IsReachable(m))
-                    .Select(m => CreateCandidate(m, info))
-                    .OfType<Candidate>()
-                    .Concat(GeneratedForwarders(type).Where(c => IsRestricted(c.Symbol)).Select(c => ForwardedAgain(c, info, type)));
-                foreach (Candidate candidate in members)
-                {
-                    _ct.ThrowIfCancellationRequested();
-                    if (seen.Add(IdOf(candidate))
-                        && !(_targetIsStruct && info.IsValueType && !candidate.Symbol.IsStatic && ReturnsByRef(candidate.Symbol)))
-                    {
-                        yield return candidate;
-                    }
-                }
-            }
-        }
 
         /// <summary>
         /// Whether a member that isn't public can be meant for a class that inherits it: not what the compiler or this
@@ -272,8 +233,6 @@ internal static partial class TypeEmitter
             && !(member.ContainingType.IsRecord && member.Name is ("EqualityContract" or "PrintMembers"))
             && !(member is IMethodSymbol { IsStatic: true } method
                 && (method.Name == "Main" || method.GetAttributes().Any(a => a.AttributeClass?.Name == "UnmanagedCallersOnlyAttribute")));
-
-        private static readonly string[] AccessorPrefixes = ["get_", "set_", "add_", "remove_"];
 
         /// <summary>
         /// The name forwarded indexers get with <c>[IndexerName]</c>, null for the usual <c>Item</c>. All indexers of a type
@@ -305,13 +264,7 @@ internal static partial class TypeEmitter
         private void ReportAmbiguity(Candidate candidate, List<BaseInfo> owners, MemberSet existing)
         {
             // Users resolve ambiguities by declaring the member themselves; stay quiet once they have.
-            bool resolved = candidate.Kind switch
-            {
-                CandidateKind.Method => existing.MethodKeys.Contains(candidate.Key) || existing.OtherNames.Contains(candidate.Name),
-                CandidateKind.Indexer => existing.IndexerKeys.Contains(candidate.Key),
-                _ => existing.Contains(candidate.Name),
-            };
-            if (resolved)
+            if (existing.ClashesWith(candidate))
             {
                 return;
             }
@@ -385,22 +338,20 @@ internal static partial class TypeEmitter
         private bool UsesAccessor(BaseInfo info) =>
             info.AccessorName is { } name && _target.DeclaringSyntaxReferences.Any(r => r.GetSyntax(_ct).DescendantTokens().Any(t => t.ValueText == name));
 
-        private IEnumerable<Candidate> CollectCandidates(BaseInfo info)
+        /// <summary>The members of a base and its base classes that a forwarder can stand for.</summary>
+        /// <param name="restricted">Those that <see cref="SelectRestrictedMembers"/> is about, or all others.</param>
+        private IEnumerable<Candidate> CollectCandidates(BaseInfo info, bool restricted)
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (INamedTypeSymbol type in info.Type.SelfAndBaseTypes)
+            foreach (INamedTypeSymbol type in info.Type.SelfAndBaseTypes.ExceptRootTypes)
             {
-                if (type.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum)
-                {
-                    break;
-                }
-
                 // The type's own members, then those its generated part will forward from its own bases
                 // (a readonly struct forwards them without setters).
                 IEnumerable<Candidate> members = type.GetMembers()
-                    .Select(member => OwnCandidate(member, info))
+                    .Where(m => IsRestricted(m) == restricted && (!restricted || (CanForwardRestricted(m) && IsReachable(m))))
+                    .Select(m => CreateCandidate(m, info))
                     .OfType<Candidate>()
-                    .Concat(GeneratedForwarders(type).Where(c => !IsRestricted(c.Symbol)).Select(c => ForwardedAgain(c, info, type)));
+                    .Concat(GeneratedForwarders(type).Where(c => IsRestricted(c.Symbol) == restricted).Select(c => ForwardedAgain(c, info, type)));
                 foreach (Candidate candidate in members)
                 {
                     _ct.ThrowIfCancellationRequested();
@@ -412,7 +363,7 @@ internal static partial class TypeEmitter
                     }
 
                     // Ref returns out of a struct field of a struct cannot escape 'this'.
-                    if (_targetIsStruct && info.IsValueType && ReturnsByRef(candidate.Symbol))
+                    if (_targetIsStruct && info.IsValueType && !candidate.Symbol.IsStatic && ReturnsByRef(candidate.Symbol))
                     {
                         continue;
                     }
@@ -428,9 +379,6 @@ internal static partial class TypeEmitter
 
         /// <summary>The same for members that hide each other, or that are ambiguous when two bases have them.</summary>
         private static string IdOf(Candidate candidate) => $"{candidate.Kind}:{candidate.Key}";
-
-        private Candidate? OwnCandidate(ISymbol member, BaseInfo info) =>
-            IsRestricted(member) ? null : CreateCandidate(member, info);
 
         private Candidate? CreateCandidate(ISymbol member, BaseInfo info)
         {

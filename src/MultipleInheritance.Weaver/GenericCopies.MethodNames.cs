@@ -286,7 +286,7 @@ internal sealed partial class GenericCopies
     /// <summary>The type and all that it's made of.</summary>
     private static IEnumerable<TypeReference> Parts(TypeReference type) => type switch
     {
-        GenericInstanceType generic => generic.GenericArguments.SelectMany(Parts).Prepend(generic.ElementType),
+        GenericInstanceType generic => generic.GenericArguments.SelectMany(Parts).Prepend(generic),
         FunctionPointerType pointer => pointer.Parameters.Select(p => p.ParameterType).Append(pointer.ReturnType).SelectMany(Parts),
         TypeSpecification specification => Parts(specification.ElementType),
         _ => [type],

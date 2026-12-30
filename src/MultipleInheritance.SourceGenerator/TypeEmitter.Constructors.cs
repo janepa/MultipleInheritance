@@ -5,6 +5,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using static MultipleInheritance.Signatures;
 
 namespace MultipleInheritance.SourceGenerator;
 
@@ -130,7 +131,7 @@ internal static partial class TypeEmitter
 
         /// <summary>What tells a constructor with these parameters from another one.</summary>
         private static string ConstructorSignature(IEnumerable<BaseInfo> passed, IEnumerable<IParameterSymbol> others) =>
-            string.Join("|", passed.Select(b => (ITypeSymbol)b.Type).Concat(others.Select(p => p.Type)).Select(t => t.ToDisplayString(KeyFormat)));
+            string.Join("|", passed.Select(b => TypeKey(b.Type)).Concat(others.Select(ParameterKey)));
 
         /// <summary>
         /// The accessibility of a generated constructor that takes bases. A framework that creates the objects itself and

@@ -80,7 +80,7 @@ internal static class TypeRelations
     /// Whether <paramref name="source"/>, or the class that a type parameter is constrained to, has <paramref name="target"/>
     /// as an embedded base (or ancestor of one), and not as a real one.
     /// </summary>
-    public static bool Embeds(IType? source, IType? target) =>
+    public static bool OnlyEmbeds(IType? source, IType? target) =>
         ClassOf(source) is { Element: IClass } from && AsClassStructOrInterface(target) is { Element: IClass } to
         && !to.Element.IsObjectClass() && !from.Element.IsDescendantOf(to.Element)
         && EmbeddedBases(from).Any(b => b.Element is IClass && (Same(b, to) || SuperTypes(b.Type).Any(t => TypeEqualityComparer.Default.Equals(t, to.Type))));
@@ -164,7 +164,7 @@ internal static class TypeRelations
         });
     }
 
-    private static bool IsBaseOrView(IType from, IType to, ITypeConversionRule rule) => Embeds(from, to) || HasView(from, to, rule);
+    private static bool IsBaseOrView(IType from, IType to, ITypeConversionRule rule) => OnlyEmbeds(from, to) || HasView(from, to, rule);
 
     /// <summary>The types for which <see cref="HasBase"/> holds.</summary>
     public static IEnumerable<IType> EmbeddedBasesAndAncestors(IType type, IPsiModule module)
@@ -211,13 +211,13 @@ internal static class TypeRelations
     }
 
     /// <summary>Whether the conversion goes from a base class to a type that has it among several bases, and so can fail.</summary>
-    public static bool IsDowncast(IType? source, IType? target, IPsiModule module) =>
+    public static bool CastCanFail(IType? source, IType? target, IPsiModule module) =>
         AsClassStructOrInterface(source) is { Element: IClass } from && AsClassStructOrInterface(target) is { } to && !Same(from, to)
         && Package.IsUsedBy(module)
         && EmbeddedBases(to).Any(b => Is(b, from));
 
     /// <summary>Whether an object of class <paramref name="target"/> may embed the <paramref name="source"/>: an object of a base class of it, or of a subclass of that.</summary>
-    public static bool MayEmbed(IType? target, IType? source, IPsiModule module) =>
+    public static bool IsDowncast(IType? source, IType? target, IPsiModule module) =>
         AsClassStructOrInterface(source) is { Element: IClass } from && AsClassStructOrInterface(target) is { Element: IClass } to
         && Package.IsUsedBy(module)
         && EmbeddedBases(to).Any(b => SameHierarchy(from, b));

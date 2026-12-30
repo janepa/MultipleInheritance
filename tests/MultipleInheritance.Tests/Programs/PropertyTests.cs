@@ -460,4 +460,68 @@ public sealed class PropertyTests : ProgramTests
             }
         }
         """);
+
+    [Fact]
+    public Task AttributesOfForwardedFieldsAndEvents() => Runs("""
+        using System.ComponentModel;
+        using System.Diagnostics.CodeAnalysis;
+        using System.Reflection;
+
+        public class Hull
+        {
+            [AllowNull] public string Flag = "";
+            [EditorBrowsable(EditorBrowsableState.Never)] public int Depth;
+            [EditorBrowsable(EditorBrowsableState.Never), Browsable(false)] public event Action? Sunk;
+            public void Sink() => Sunk?.Invoke();
+        }
+
+        public partial class Amphibian : Car, Hull { }
+
+        static class P
+        {
+            static void Main()
+            {
+                new Amphibian().Flag = null;
+                Type type = typeof(Amphibian);
+                Chk.Ok(type.GetProperty("Depth")!.GetCustomAttribute<EditorBrowsableAttribute>() is { State: EditorBrowsableState.Never });
+                Chk.Ok(type.GetEvent("Sunk")!.GetCustomAttribute<EditorBrowsableAttribute>() is { State: EditorBrowsableState.Never });
+                Chk.Ok(type.GetEvent("Sunk")!.GetCustomAttribute<BrowsableAttribute>() is { Browsable: false });
+            }
+        }
+        """);
+
+    [Fact]
+    public Task AttributesOfMembersLeftAbstract() => Runs("""
+        using System.Diagnostics.CodeAnalysis;
+
+        public abstract class Shape
+        {
+            [return: MaybeNull] public abstract string Describe();
+            [AllowNull] public abstract string Label { get; set; }
+        }
+
+        public abstract partial class Drawing : Car, Shape { }
+
+        public class Square : Drawing
+        {
+            [return: MaybeNull] public override string Describe() => null;
+            [AllowNull] public override string Label { get; set; } = "";
+        }
+
+        static class P
+        {
+            static void Main()
+            {
+                Drawing drawing = new Square();
+                drawing.Label = null;
+                Chk.Ok(drawing.Describe()?.Length is null);
+            }
+        }
+        """);
+
+    [Fact]
+    public Task InitOfAPointer() => Compiles("""
+        public unsafe class Hull { public int* Data { get; init; } }
+        public partial class Amphibian : Car, Hull { }
+        """);
 }

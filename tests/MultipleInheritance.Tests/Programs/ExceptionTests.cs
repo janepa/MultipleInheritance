@@ -290,4 +290,25 @@ public sealed class ExceptionTests : ProgramTests
             }
         }
         """);
+
+    [Fact]
+    public Task CatchOfAGenericExceptionWithAnEmbeddingArgument() => Runs("""
+        public partial class AmphibiousCar : Car, Boat { }
+        public class HarborException<T>(T boat) : Exception where T : Boat { public string Sail() => boat.Sail(2); }
+
+        static class P
+        {
+            static void Main()
+            {
+                int caught = 0;
+                try { throw new HarborException<AmphibiousCar>(new AmphibiousCar()); }
+                catch (HarborException<AmphibiousCar> e) { Chk.Eq("sails 2", e.Sail()); caught++; }
+
+                try { throw new HarborException<AmphibiousCar>(new AmphibiousCar()); }
+                catch (HarborException<AmphibiousCar>) { caught++; }
+
+                Chk.Eq(2, caught);
+            }
+        }
+        """);
 }

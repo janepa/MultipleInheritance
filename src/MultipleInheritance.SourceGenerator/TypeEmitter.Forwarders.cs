@@ -64,18 +64,32 @@ internal static partial class TypeEmitter
                 : GeneratedForwarders(definition).FirstOrDefault(c => c.Symbol is IPropertySymbol && c.Name == candidate.Name)?.Symbol is IPropertySymbol p
                     ? p.Type
                     : property.Type;
-            string name = "__InitAccessor" + _accessors.Count.ToString(CultureInfo.InvariantCulture);
-            _accessors.Add(
-                $"file static class {name}{TypeParameterList(parameters)}{Constraints(parameters)}\n"
-                + "{\n"
-                + $"    [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = \"{setter.Name}\")]\n"
-                + $"    public static extern void Set({definition.ToDisplayString(KeyFormat)} target, {valueType.ToDisplayString(TypeFormat)} value);\n"
-                + "}");
-
-            List<ITypeSymbol> arguments = Nesting(declaring).SelectMany(t => t.TypeArguments).ToList();
-            return "global::" + name + TypeArgumentList(arguments)
-                + ".Set(" + receiver + ", value)";
+            string accessor = AddAccessorClass(
+                "__InitAccessor", declaring, parameters, "Method", setter.Name,
+                $"void Set({definition.ToDisplayString(KeyFormat)} target, {valueType.ToDisplayString(TypeFormat)} value)");
+            return $"{accessor}.Set({receiver}, value)";
         }
+
+        /// <summary>Generates a class for an unsafe accessor, which may not be in a generic type unless it has the type parameters of the type it reaches into.</summary>
+        /// <param name="declaring">The type with the member, with its type arguments.</param>
+        /// <param name="parameters">The type parameters of its definition.</param>
+        /// <param name="signature">The accessor's return type, name and parameters.</param>
+        /// <returns>The class with the type arguments: <c>global::__Accessor0&lt;int&gt;</c>.</returns>
+        private string AddAccessorClass(string prefix, INamedTypeSymbol declaring, List<ITypeParameterSymbol> parameters, string kind, string memberName, string signature)
+        {
+            string name = prefix + _accessors.Count.ToString(CultureInfo.InvariantCulture);
+            _accessors.Add(
+                $"file static {(AllowsUnsafe ? "unsafe " : "")}class {name}{TypeParameterList(parameters)}{Constraints(parameters)}\n"
+                + "{\n"
+                + $"    {UnsafeAccessorAttribute(kind, memberName)}\n"
+                + $"    public static extern {signature};\n"
+                + "}");
+            return "global::" + name + TypeArgumentList(Nesting(declaring).SelectMany(t => t.TypeArguments).ToList());
+        }
+
+        /// <param name="kind">A name of an <c>UnsafeAccessorKind</c>.</param>
+        private static string UnsafeAccessorAttribute(string kind, string memberName) =>
+            $"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.{kind}, Name = {SymbolDisplay.FormatLiteral(memberName, quote: true)})]";
 
         /// <summary>The type and those it is nested in, outermost first.</summary>
         private static IEnumerable<INamedTypeSymbol> Nesting(INamedTypeSymbol type) =>
@@ -86,12 +100,12 @@ internal static partial class TypeEmitter
         {
             string head = AccessText(OverrideAccessibility(member)!.Value) + " abstract ";
             w.Line($"""/// <inheritdoc cref="{(member.GetDocumentationCommentId() ?? "")}"/>""");
-            EmitAttributes(w, member.GetAttributes().Where(IsObsoleteAttribute), null);
-            EmitMetadataAttributes(w, member);
+            EmitMemberAttributes(w, member);
             EmitPriority(w, priority);
             switch (member)
             {
                 case IMethodSymbol method:
+                    EmitAttributes(w, method.GetReturnTypeAttributes(), "return: ");
                     w.Line(head + MethodSignature(method, Escape(method.Name)) + Constraints(method.TypeParameters) + ";");
                     break;
 
@@ -140,8 +154,7 @@ internal static partial class TypeEmitter
                     string access = AccessFor(method, TypesOf(method));
                     string typeParameters = TypeParameterList(method.TypeParameters);
                     string arguments = ArgumentList(method.Parameters);
-                    EmitAttributes(w, method.GetAttributes(), null);
-                    EmitMetadataAttributes(w, method);
+                    EmitMemberAttributes(w, method);
                     EmitPermissions(w, b, method);
                     EmitAttributes(w, method.GetReturnTypeAttributes(), "return: ");
                     EmitPriority(w, candidate.Priority);
@@ -169,8 +182,7 @@ internal static partial class TypeEmitter
                     string target = Reach(candidate, field, receiver, $"{receiver}.{Escape(field.Name)}", "");
                     bool canSet = !field.IsReadOnly && (field.IsStatic || (!(b.IsValueType && _targetIsReadOnly) && !candidate.GetOnly));
                     string readOnly = field.IsStatic ? "" : ReadOnlyModifier(b, true);
-                    EmitAttributes(w, field.GetAttributes().Where(IsObsoleteAttribute), null);
-                    EmitMetadataAttributes(w, field);
+                    EmitMemberAttributes(w, field);
                     if (!canSet)
                     {
                         w.Line($"{access} {modifiers}{readOnly}{field.Type.ToDisplayString(TypeFormat)} {Escape(field.Name)} => {target};");
@@ -189,7 +201,7 @@ internal static partial class TypeEmitter
                 case IEventSymbol @event:
                 {
                     string target = $"{receiver}.{Escape(@event.Name)}";
-                    EmitAttributes(w, @event.GetAttributes().Where(IsObsoleteAttribute), null);
+                    EmitMemberAttributes(w, @event);
                     w.Line(AccessFor(@event, TypesOf(@event)) + " " + modifiers + "event " + @event.Type.ToDisplayString(TypeFormat) + " " + Escape(@event.Name));
                     w.Open();
                     EmitEventAccessors(
@@ -220,8 +232,7 @@ internal static partial class TypeEmitter
                 w.Line($"[global::System.Runtime.CompilerServices.IndexerName({SymbolDisplay.FormatLiteral(indexerName, quote: true)})]");
             }
 
-            EmitAttributes(w, property.GetAttributes(), null);
-            EmitMetadataAttributes(w, property);
+            EmitMemberAttributes(w, property);
             EmitPriority(w, candidate.Priority);
             string head = $"{access} {modifiers}";
             string type = RefReturnModifier(property.RefKind) + property.Type.ToDisplayString(TypeFormat);
@@ -327,11 +338,9 @@ internal static partial class TypeEmitter
         /// <summary>Generates the accessor for a method or field and returns its name: <c>global::__Accessor0&lt;int&gt;.Reach</c>.</summary>
         private string AddUnsafeAccessor(ISymbol member)
         {
-            // An unsafe accessor may not be in a generic type, unless its type parameters are those of the type it reaches into.
             ISymbol definition = member.OriginalDefinition;
             INamedTypeSymbol declaring = definition.ContainingType;
             List<ITypeParameterSymbol> parameters = Nesting(declaring).SelectMany(t => t.TypeParameters).ToList();
-            string name = "__Accessor" + _accessors.Count.ToString(CultureInfo.InvariantCulture);
             string kind = (member.IsStatic ? "Static" : "") + (member is IFieldSymbol ? "Field" : "Method");
             string target = $"({declaring.ToDisplayString(KeyFormat)} __target";
 
@@ -345,16 +354,9 @@ internal static partial class TypeEmitter
                 IFieldSymbol f => $"ref {TypeText(f.Type)} Reach{target})",
                 _ => throw new InvalidOperationException(),
             };
-            _accessors.Add(
-                $"file static {(AllowsUnsafe ? "unsafe " : "")}class {name}{TypeParameterList(parameters)}{Constraints(parameters)}\n"
-                + "{\n"
-                + $"    [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.{kind}, Name = \"{definition.MetadataName}\")]\n"
-                + $"    public static extern {signature};\n"
-                + "}");
+            string accessor = AddAccessorClass("__Accessor", member.ContainingType, parameters, kind, definition.MetadataName, signature);
             _renamed = renamed;
-
-            List<ITypeSymbol> arguments = Nesting(member.ContainingType).SelectMany(t => t.TypeArguments).ToList();
-            return "global::" + name + TypeArgumentList(arguments) + ".Reach";
+            return accessor + ".Reach";
         }
     }
 }

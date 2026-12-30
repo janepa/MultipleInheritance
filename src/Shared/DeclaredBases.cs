@@ -66,6 +66,6 @@ internal static class DeclaredBases
         return all;
     }
 
-    private static bool IsInherits(INamedTypeSymbol? type) =>
+    public static bool IsInherits(INamedTypeSymbol? type) =>
         type is { Name: "InheritsAttribute", Arity: 1, ContainingNamespace: { Name: "MultipleInheritance", ContainingNamespace.IsGlobalNamespace: true } };
 }

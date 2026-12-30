@@ -28,8 +28,6 @@ internal static partial class TypeEmitter
 
         private readonly bool _targetIsReadOnly;
 
-        private readonly INamedTypeSymbol _inherits;
-
         private readonly bool _unions;
 
         // The types whose forwarders are being worked out, outermost first: guards against cycles.
@@ -38,20 +36,26 @@ internal static partial class TypeEmitter
         // What EmbeddedBases found. It's asked for the same types again and again, and has C# bind their base lists.
         private readonly Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> _embeddedBases;
 
-        public Builder(INamedTypeSymbol target, Compilation compilation, INamedTypeSymbol inherits, bool unions, CancellationToken ct)
-            : this(target, compilation, inherits, unions, ct, [with(SymbolEqualityComparer.Default), target.OriginalDefinition], [with(SymbolEqualityComparer.IncludeNullability)])
+        // What GeneratedPart found. Shared too: in a chain of base classes, each would otherwise ask for all those below it again.
+        private readonly Dictionary<INamedTypeSymbol, GeneratedMembers> _generatedParts;
+
+        public Builder(INamedTypeSymbol target, Compilation compilation, bool unions, CancellationToken ct)
+            : this(
+                target, compilation, unions, ct, [with(SymbolEqualityComparer.Default), target.OriginalDefinition],
+                [with(SymbolEqualityComparer.IncludeNullability)], [with(SymbolEqualityComparer.IncludeNullability)])
         {
         }
 
         private Builder(
-            INamedTypeSymbol target, Compilation compilation, INamedTypeSymbol inherits, bool unions, CancellationToken ct,
-            HashSet<INamedTypeSymbol> visiting, Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> embeddedBases)
+            INamedTypeSymbol target, Compilation compilation, bool unions, CancellationToken ct,
+            HashSet<INamedTypeSymbol> visiting, Dictionary<INamedTypeSymbol, List<INamedTypeSymbol>> embeddedBases,
+            Dictionary<INamedTypeSymbol, GeneratedMembers> generatedParts)
         {
             _visiting = visiting;
             _embeddedBases = embeddedBases;
+            _generatedParts = generatedParts;
             _target = target;
             _compilation = compilation;
-            _inherits = inherits;
             _unions = unions;
             _ct = ct;
             _targetLocation = LocationInfo.From(target.Locations.FirstOrDefault());
@@ -126,6 +130,12 @@ internal static partial class TypeEmitter
 
         private GeneratedMembers GeneratedPart(INamedTypeSymbol type)
         {
+            // Not remembered: once that type is worked out, the answer is another one.
+            if (_visiting.Contains(type.OriginalDefinition))
+            {
+                return GeneratedMembers.None;
+            }
+
             if (!_generatedParts.TryGetValue(type, out GeneratedMembers? part))
             {
                 part = FindGeneratedPart(type);
@@ -135,8 +145,6 @@ internal static partial class TypeEmitter
             return part;
         }
 
-        private readonly Dictionary<INamedTypeSymbol, GeneratedMembers> _generatedParts = [with(SymbolEqualityComparer.Default)];
-
         /// <summary>What the generated part of another type of this compilation adds to it.</summary>
         private sealed record GeneratedMembers(List<Candidate> Forwarders, List<INamedTypeSymbol> Interfaces)
         {
@@ -145,23 +153,13 @@ internal static partial class TypeEmitter
 
         private GeneratedMembers FindGeneratedPart(INamedTypeSymbol type)
         {
-            if (_visiting.Contains(type.OriginalDefinition)
-                || !type.ContainingAssembly.IsSameAs(_compilation.Assembly))
+            if (!type.ContainingAssembly.IsSameAs(_compilation.Assembly))
             {
                 return GeneratedMembers.None;
             }
 
-            List<AttributeData> attributes = type.GetAttributes()
-                .Where(a => (a.AttributeClass?.OriginalDefinition).IsSameAs(_inherits))
-                .ToList();
-            List<BaseEntry> entries = BaseListEntries(type, _compilation, _ct);
-            if (attributes.Count == 0 && !entries.Any(e => ((INamedTypeSymbol)e.Type!).IsEmbeddableIn(type)))
-            {
-                return GeneratedMembers.None;
-            }
-
-            entries.AddRange(attributes.Select(a => new BaseEntry(a.AttributeClass?.TypeArguments.FirstOrDefault(), null, FromBaseList: false)));
-            return AskFor(type, nested => nested.FindMembers(entries));
+            List<BaseEntry> entries = RequestedBases(type, _compilation, _ct);
+            return entries.Count == 0 ? GeneratedMembers.None : AskFor(type, nested => nested.FindMembers(entries));
         }
 
         /// <summary>
@@ -173,7 +171,7 @@ internal static partial class TypeEmitter
             _visiting.Add(type.OriginalDefinition);
             try
             {
-                return question(new Builder(type, _compilation, _inherits, _unions, _ct, _visiting, _embeddedBases));
+                return question(new Builder(type, _compilation, _unions, _ct, _visiting, _embeddedBases, _generatedParts));
             }
             finally
             {

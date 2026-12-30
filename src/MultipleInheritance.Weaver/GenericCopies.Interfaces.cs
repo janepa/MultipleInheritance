@@ -117,7 +117,7 @@ internal sealed partial class GenericCopies
             {
                 IMemberDefinition? part = CopyThatContains(method);
                 IEnumerable<TypeReference> signature = method.Parameters.Select(p => p.ParameterType).Append(method.ReturnType)
-                    .Concat(method.HasBody ? method.Body.Variables.Select(v => v.VariableType) : []);
+                    .Concat(method.HasBody ? method.Body.Variables.Select(v => v.VariableType).Concat(method.Body.ExceptionHandlers.Select(h => h.CatchType).OfType<TypeReference>()) : []);
                 foreach (TypeArgument argument in signature.SelectMany(t => Of(t, method, part, null)))
                 {
                     yield return argument;
@@ -142,7 +142,7 @@ internal sealed partial class GenericCopies
 
         IEnumerable<TypeArgument> Of(TypeReference mentioned, MethodDefinition? user, IMemberDefinition? copy, Instruction? instruction)
         {
-            foreach (GenericInstanceType generic in Instances(mentioned))
+            foreach (GenericInstanceType generic in Parts(mentioned).OfType<GenericInstanceType>())
             {
                 if (generic.TryResolve() is { } definition)
                 {
@@ -181,12 +181,4 @@ internal sealed partial class GenericCopies
         TypeReference Import(TypeReference constraint, IGenericParameterProvider user) =>
             constraint.Module == module ? constraint : module.ImportReference(constraint, user);
     }
-
-    private static IEnumerable<GenericInstanceType> Instances(TypeReference type) => type switch
-    {
-        GenericInstanceType generic => generic.GenericArguments.SelectMany(Instances).Prepend(generic),
-        FunctionPointerType pointer => pointer.Parameters.Select(p => p.ParameterType).Append(pointer.ReturnType).SelectMany(Instances),
-        TypeSpecification specification => Instances(specification.ElementType),
-        _ => [],
-    };
 }

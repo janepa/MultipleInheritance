@@ -213,20 +213,23 @@ internal sealed partial class GenericCopies
         TypeDefinition declaring = method.DeclaringType;
         foreach (TypeDefinition type in module.GetTypes().ToList())
         {
-            bool isRelated = IsAbove(declaring, type) || IsAbove(type, declaring)
-                // 'class Yard : Shipyard, IRepairer', where the method of Shipyard implements the one of IRepairer.
-                || declaring.IsInterface && module.GetTypes().Any(t => IsAbove(declaring, t) && t.DerivesFrom(type.FullName))
-                || type.IsInterface && module.GetTypes().Any(t => IsAbove(type, t) && t.DerivesFrom(declaring.FullName));
-            if (type == declaring || !isRelated)
+            // First, because looking for related types can go through all of them again.
+            List<MethodDefinition> same = [.. type.Methods.Where(m => m.IsVirtual && IsSame(m))];
+            if (type == declaring || same.Count == 0 || !IsRelated(type))
             {
                 continue;
             }
 
-            foreach (MethodDefinition other in type.Methods.Where(m => m.IsVirtual && IsSame(m)).ToList())
+            foreach (MethodDefinition other in same)
             {
                 yield return other;
             }
         }
+
+        bool IsRelated(TypeDefinition type) => IsAbove(declaring, type) || IsAbove(type, declaring)
+            // 'class Yard : Shipyard, IRepairer', where the method of Shipyard implements the one of IRepairer.
+            || declaring.IsInterface && module.GetTypes().Any(t => IsAbove(declaring, t) && t.DerivesFrom(type.FullName))
+            || type.IsInterface && module.GetTypes().Any(t => IsAbove(type, t) && t.DerivesFrom(declaring.FullName));
 
         static bool IsAbove(TypeDefinition ancestor, TypeDefinition type) =>
             ancestor.IsInterface ? type.Implements(ancestor.FullName) : type.DerivesFrom(ancestor.FullName);
@@ -457,10 +460,7 @@ internal sealed partial class GenericCopies
         var constructor = new MethodReference(".ctor", module.TypeSystem.Void, exception) { HasThis = true };
         constructor.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
 
-        method.Body = new MethodBody(method);
-        method.DebugInformation.SequencePoints.Clear();
-        method.DebugInformation.Scope = null;
-        ILProcessor il = method.Body.GetILProcessor();
+        ILProcessor il = method.StartNewBody();
         il.Emit(OpCodes.Ldstr, message);
         il.Emit(OpCodes.Newobj, constructor);
         il.Emit(OpCodes.Throw);

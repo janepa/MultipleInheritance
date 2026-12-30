@@ -107,6 +107,15 @@ internal sealed partial class GenericCopies(ModuleDefinition module)
     /// <summary>Whatever the project itself uses with a type that needs a copy. Creates those copies.</summary>
     private void RedirectReferences(List<TypeDefinition> types)
     {
+        // All of them first: whether a call needs a copy depends on the constraints of what it calls.
+        foreach (TypeDefinition type in types)
+        {
+            foreach (GenericParameterConstraint constraint in type.GenericParameters.Concat(type.Methods.SelectMany(m => m.GenericParameters)).SelectMany(p => p.Constraints))
+            {
+                constraint.ConstraintType = Map(constraint.ConstraintType);
+            }
+        }
+
         foreach (TypeDefinition type in types)
         {
             type.BaseType = type.BaseType is null ? null : Map(type.BaseType);
@@ -178,6 +187,12 @@ internal sealed partial class GenericCopies(ModuleDefinition module)
         {
             _instruction = instruction;
             instruction.Operand = MapOperand(instruction.Operand, NoParameters);
+        }
+
+        foreach (ExceptionHandler handler in method.Body.ExceptionHandlers.Where(h => h.CatchType is not null))
+        {
+            _instruction = handler.HandlerStart;
+            handler.CatchType = Map(handler.CatchType);
         }
     }
 

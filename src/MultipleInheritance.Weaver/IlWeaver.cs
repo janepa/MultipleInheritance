@@ -42,7 +42,7 @@ public static class IlWeaver
 
         // First, so that the copies of generic types and methods get them too.
         var attributes = new InheritedAttributes(module);
-        foreach (TypeDefinition type in AllTypes(module))
+        foreach (TypeDefinition type in module.GetTypes())
         {
             attributes.AddTo(type);
         }
@@ -57,11 +57,12 @@ public static class IlWeaver
 
         var helpers = new RuntimeHelpers(module, runtimePath);
         int rewritten = 0;
-        foreach (TypeDefinition type in AllTypes(module))
+        var problems = new List<WeavingProblem>();
+        foreach (TypeDefinition type in module.GetTypes())
         {
             foreach (MethodDefinition method in type.Methods.Where(m => m.HasBody))
             {
-                rewritten += Rewrite(method, helpers);
+                rewritten += Rewrite(method, helpers, problems);
             }
 
             BaseCreation.Rewrite(type);
@@ -74,22 +75,8 @@ public static class IlWeaver
             TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
             module.TypeSystem.Object));
 
-        Write(module, assemblyPath, symbols, key);
-        return new Result(rewritten, AlreadyWoven: false, copies.HasCopiesForOthers, [.. copies.Problems, .. attributes.Problems]);
-    }
-
-    private static IEnumerable<TypeDefinition> AllTypes(ModuleDefinition module)
-    {
-        var stack = new Stack<TypeDefinition>(module.Types);
-        while (stack.Count > 0)
-        {
-            TypeDefinition type = stack.Pop();
-            yield return type;
-            foreach (TypeDefinition nested in type.NestedTypes)
-            {
-                stack.Push(nested);
-            }
-        }
+        Write(module, assemblyPath, symbols, key, problems);
+        return new Result(rewritten, AlreadyWoven: false, copies.HasCopiesForOthers, [.. copies.Problems, .. attributes.Problems, .. problems]);
     }
 
     // ------------------------------------------------------------------ the assembly's files
@@ -150,7 +137,7 @@ public static class IlWeaver
         });
     }
 
-    private static void Write(ModuleDefinition module, string assemblyPath, SymbolFormat symbols, string? key)
+    private static void Write(ModuleDefinition module, string assemblyPath, SymbolFormat symbols, string? key, List<WeavingProblem> problems)
     {
         var parameters = new WriterParameters
         {
@@ -166,7 +153,7 @@ public static class IlWeaver
 
         if (module.Assembly?.Name.HasPublicKey == true && key != NotSigned && !TrySign(parameters, key))
         {
-            Console.WriteLine($"{assemblyPath} : warning MIW005: {Path.GetFileName(assemblyPath)} is strong-named; it is not re-signed after weaving.");
+            problems.Add(WeavingProblem.At(method: null, instruction: null, "MIW005", isError: false, $"{Path.GetFileName(assemblyPath)} is strong-named; it is not re-signed after weaving."));
         }
 
         module.Write(assemblyPath, parameters);
@@ -201,7 +188,7 @@ public static class IlWeaver
 
     // ------------------------------------------------------------------ the instructions
 
-    private static int Rewrite(MethodDefinition method, RuntimeHelpers helpers)
+    private static int Rewrite(MethodDefinition method, RuntimeHelpers helpers, List<WeavingProblem> problems)
     {
         int count = 0;
         foreach (Instruction instruction in method.Body.Instructions)
@@ -238,7 +225,7 @@ public static class IlWeaver
             // argument must be encoded as one or the other. Leave the instruction alone if unsure.
             if (!EnsureValueTypeKnown(operand))
             {
-                Console.WriteLine($"MultipleInheritance.Weaver : warning MIW004: could not resolve '{operand.FullName}' in {method.FullName}; left unchanged.");
+                problems.Add(WeavingProblem.At(method, instruction, "MIW004", isError: false, $"could not resolve '{operand.FullName}' in {method.FullName}; left unchanged."));
                 continue;
             }
 
@@ -317,7 +304,7 @@ public static class IlWeaver
     {
         switch (type)
         {
-            case GenericParameter or TypeDefinition:
+            case GenericParameter or TypeDefinition or FunctionPointerType:
                 return true;
             case GenericInstanceType generic:
                 return EnsureValueTypeKnown(generic.ElementType) && generic.GenericArguments.All(EnsureValueTypeKnown);

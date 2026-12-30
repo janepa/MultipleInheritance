@@ -60,7 +60,7 @@ public sealed class LiveDiagnosticsAnalyzer : DiagnosticAnalyzer
                     SemanticModel model = written.Value.GetSemanticModel(node.Node.SyntaxTree);
 #pragma warning restore RS1030
                     bool hasAttribute = model.GetDeclaredSymbol(node.Node, node.CancellationToken) is INamedTypeSymbol type
-                        && type.GetAttributes().Any(a => a.AttributeClass is { MetadataName: "InheritsAttribute`1", ContainingNamespace.Name: "MultipleInheritance" });
+                        && type.GetAttributes().Any(a => DeclaredBases.IsInherits(a.AttributeClass));
                     GenerationResult result = hasAttribute
                         ? TypeEmitter.Generate(node.Node, model, node.CancellationToken)
                         : TypeEmitter.GenerateFromBaseList(node.Node, model, node.CancellationToken);

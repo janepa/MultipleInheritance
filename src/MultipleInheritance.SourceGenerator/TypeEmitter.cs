@@ -41,19 +41,14 @@ internal static partial class TypeEmitter
         }
 
         Compilation compilation = model.Compilation;
-        INamedTypeSymbol? inheritsAttribute = compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute);
-        if (inheritsAttribute is null)
+        if (compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute) is null)
         {
             return GenerationResult.None;
         }
 
-        List<AttributeData> attributes = target.GetAttributes()
-            .Where(a => (a.AttributeClass?.OriginalDefinition).IsSameAs(inheritsAttribute))
-            .ToList();
-
         // A partial type whose parts each carry [Inherits<T>] is reported once per part; only the
         // part with the first attribute generates, the others return nothing.
-        SyntaxReference? firstApplication = attributes
+        SyntaxReference? firstApplication = InheritsAttributes(target)
             .Select(a => a.ApplicationSyntaxReference)
             .Where(r => r is not null)
             .OrderBy(r => r!.SyntaxTree.FilePath, StringComparer.Ordinal)
@@ -68,12 +63,7 @@ internal static partial class TypeEmitter
             }
         }
 
-        List<BaseEntry> entries = BaseListEntries(target, compilation, ct);
-        entries.AddRange(attributes.Select(a => new BaseEntry(
-            a.AttributeClass?.TypeArguments.FirstOrDefault(),
-            a.ApplicationSyntaxReference?.GetSyntax(ct).GetLocation(),
-            FromBaseList: false)));
-        return Run(target, node, compilation, inheritsAttribute, entries, ct);
+        return Run(target, node, compilation, RequestedBases(target, compilation, ct), ct);
     }
 
     /// <summary>
@@ -89,16 +79,13 @@ internal static partial class TypeEmitter
         }
 
         Compilation compilation = model.Compilation;
-        INamedTypeSymbol? inheritsAttribute = compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute);
-        if (inheritsAttribute is null
-            || target.GetAttributes().Any(a => (a.AttributeClass?.OriginalDefinition).IsSameAs(inheritsAttribute)))
+        if (compilation.GetTypeByMetadataName(SharedNames.InheritsAttribute) is null || InheritsAttributes(target).Any())
         {
             return GenerationResult.None;
         }
 
-        // 'class Box : string' is only a C# error, not a request for multiple inheritance.
-        List<BaseEntry> entries = BaseListEntries(target, compilation, ct);
-        if (!entries.Any(e => ((INamedTypeSymbol)e.Type!).IsEmbeddableIn(target)))
+        List<BaseEntry> entries = RequestedBases(target, compilation, ct);
+        if (entries.Count == 0)
         {
             return GenerationResult.None;
         }
@@ -110,11 +97,10 @@ internal static partial class TypeEmitter
             return GenerationResult.None;
         }
 
-        return Run(target, node, compilation, inheritsAttribute, entries, ct);
+        return Run(target, node, compilation, entries, ct);
     }
 
-    private static GenerationResult Run(
-        INamedTypeSymbol target, SyntaxNode targetNode, Compilation compilation, INamedTypeSymbol inheritsAttribute, List<BaseEntry> entries, CancellationToken ct)
+    private static GenerationResult Run(INamedTypeSymbol target, SyntaxNode targetNode, Compilation compilation, List<BaseEntry> entries, CancellationToken ct)
     {
         // C# 15 union types make type patterns on the derived type itself (`car is Boat or Engine`)
         // legal C#, so the IDE and the compiler both accept them.
@@ -122,12 +108,29 @@ internal static partial class TypeEmitter
             && compilation.GetTypeByMetadataName(UnionInterfaceName) is not null
             && targetNode.SyntaxTree.Options is CSharpParseOptions { LanguageVersion: >= LanguageVersion.CSharp15 };
 
-        var builder = new Builder(target, compilation, inheritsAttribute, unions, ct);
+        var builder = new Builder(target, compilation, unions, ct);
         return builder.Run(entries);
     }
 
     /// <summary>A base named by <c>[Inherits&lt;T&gt;]</c> or in the base list.</summary>
     private sealed record BaseEntry(ITypeSymbol? Type, Location? Location, bool FromBaseList);
+
+    private static IEnumerable<AttributeData> InheritsAttributes(INamedTypeSymbol type) =>
+        type.GetAttributes().Where(a => DeclaredBases.IsInherits(a.AttributeClass));
+
+    /// <summary>The bases that a type asks for, in its base lists and with <c>[Inherits&lt;T&gt;]</c>. Empty if it doesn't use multiple inheritance.</summary>
+    private static List<BaseEntry> RequestedBases(INamedTypeSymbol type, Compilation compilation, CancellationToken ct)
+    {
+        List<BaseEntry> fromAttributes = InheritsAttributes(type)
+            .Select(a => new BaseEntry(a.AttributeClass!.TypeArguments[0], a.ApplicationSyntaxReference?.GetSyntax(ct).GetLocation(), FromBaseList: false))
+            .ToList();
+        List<BaseEntry> fromBaseList = BaseListEntries(type, compilation, ct);
+
+        // 'class Box : string' is only a C# error, not a request for multiple inheritance.
+        return fromAttributes.Count == 0 && !fromBaseList.Any(e => ((INamedTypeSymbol)e.Type!).IsEmbeddableIn(type))
+            ? []
+            : [.. fromBaseList, .. fromAttributes];
+    }
 
     /// <summary>
     /// The classes and structs in the base lists of <paramref name="type"/>'s declarations, other than its
@@ -218,25 +221,6 @@ internal static partial class TypeEmitter
                 return type;
         }
     }
-
-    private static string MethodKey(IMethodSymbol method) =>
-        $"{method.Name}`{method.Arity}"
-        + "(" + string.Join(",", method.Parameters.Select(ParameterKey)) + ")";
-
-    private static string IndexerKey(IPropertySymbol indexer) =>
-        $"({string.Join(",", indexer.Parameters.Select(ParameterKey))})";
-
-    private static string ParameterKey(IParameterSymbol parameter) =>
-        (parameter.RefKind == RefKind.None ? "" : "&") + TypeKey(parameter.Type);
-
-    private static string TypeKey(ITypeSymbol type) => type switch
-    {
-        ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } t => "!!" + t.Ordinal.ToString(CultureInfo.InvariantCulture),
-        IArrayTypeSymbol array => $"{TypeKey(array.ElementType)}[{new string(',', array.Rank - 1)}]",
-        INamedTypeSymbol { IsGenericType: true } named =>
-            $"{named.ConstructedFrom.ToDisplayString(KeyFormat)}[{string.Join(",", named.TypeArguments.Select(TypeKey))}]",
-        _ => type.ToDisplayString(KeyFormat),
-    };
 
     private static int Rank(Accessibility accessibility) => accessibility switch
     {

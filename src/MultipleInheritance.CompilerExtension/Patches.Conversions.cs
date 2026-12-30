@@ -66,15 +66,15 @@ internal static partial class Patches
 
         try
         {
-            if (_publicSymbol.GetValue(source) is INamedTypeSymbol from
-                && _publicSymbol.GetValue(target) is INamedTypeSymbol to
+            if (PublicSymbol(source) is INamedTypeSymbol from
+                && PublicSymbol(target) is INamedTypeSymbol to
                 && TypeRelations.IsDowncast(from, to)
                 && IsEnabledFor(__instance, target))
             {
                 __result = _noConversion;
             }
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: MI0008 reports it
         }
@@ -107,8 +107,8 @@ internal static partial class Patches
 
         try
         {
-            if (_publicSymbol.GetValue(source) is INamedTypeSymbol { IsReferenceType: true, SpecialType: not SpecialType.System_Object }
-                && _publicSymbol.GetValue(destination) is INamedTypeSymbol { IsReferenceType: true }
+            if (PublicSymbol(source) is INamedTypeSymbol { IsReferenceType: true, SpecialType: not SpecialType.System_Object }
+                && PublicSymbol(destination) is INamedTypeSymbol { IsReferenceType: true }
                 && Related(source, destination, CompiledBy(__instance)))
             {
                 // The cast that the generated code has. Without one written, it only tells C# that a cast would do (CS0266),
@@ -129,7 +129,7 @@ internal static partial class Patches
                 __result = _explicitReference; // (AmphibiousCar[])boats, the way back from a view
             }
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: the error stays
         }
@@ -150,13 +150,13 @@ internal static partial class Patches
 
         try
         {
-            __result = _publicSymbol.GetValue(leftType) is ITypeSymbol { IsReferenceType: true } left
-                && _publicSymbol.GetValue(rightType) is ITypeSymbol { IsReferenceType: true } right
+            __result = PublicSymbol(leftType) is ITypeSymbol { IsReferenceType: true } left
+                && PublicSymbol(rightType) is ITypeSymbol { IsReferenceType: true } right
                 && (Related(leftType, rightType, CompiledBy(__0))
                     || left is INamedTypeSymbol a && right is INamedTypeSymbol b && TypeRelations.ShareRecord(a, b)
-                        && (CompiledBy(__0) ?? _last) is { } compilation && CompilerExtension.IsEnabled(compilation));
+                        && (CompiledBy(__0) ?? Last) is { } compilation && CompilerExtension.IsEnabled(compilation));
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: the error stays
         }
@@ -188,8 +188,8 @@ internal static partial class Patches
                 return;
             }
 
-            if (_publicSymbol.GetValue(sourceType) is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } source
-                && _publicSymbol.GetValue(destination) is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } target
+            if (PublicSymbol(sourceType) is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } source
+                && PublicSymbol(destination) is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } target
                 && TypeRelations.Inherits(source, target)
                 && IsEnabledFor(__instance, sourceType)
                 && ImplicitConversion(__instance, sourceType, destination) is { IsUserDefined: true } conversion
@@ -198,7 +198,7 @@ internal static partial class Patches
                 __result = isMethodGroupConversion ? _implicitReference : conversion;
             }
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: the extension method stays unavailable
         }
@@ -211,8 +211,8 @@ internal static partial class Patches
         (Conversion)_implicitConversion.Invoke(conversions, [source, destination, Activator.CreateInstance(_useSiteInfo)])!;
 
     private static bool HasView(object conversions, object source, object destination) =>
-        _publicSymbol.GetValue(destination) is INamedTypeSymbol { IsGenericType: true, TypeKind: TypeKind.Interface or TypeKind.Delegate } to
-        && _publicSymbol.GetValue(source) is ITypeSymbol from
+        PublicSymbol(destination) is INamedTypeSymbol { IsGenericType: true, TypeKind: TypeKind.Interface or TypeKind.Delegate } to
+        && PublicSymbol(source) is ITypeSymbol from
         && _conversionsCompilation.GetValue(conversions) is CSharpCompilation compilation && CompilerExtension.HasGenerics(compilation)
         && TypeRelations.HasView(from, to);
 }

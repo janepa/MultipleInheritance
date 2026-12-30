@@ -194,8 +194,8 @@ internal static class TypeRelations
     /// </summary>
     private static bool Holds(INamedTypeSymbol type, bool sameObject) => !type.IsValueType || sameObject;
 
-    /// <summary>The embedded bases of <paramref name="type"/>, and its real base classes (not <c>object</c>).</summary>
-    private static List<INamedTypeSymbol> WithRealBases(INamedTypeSymbol type) => [.. Bases(type), .. type.BaseTypes.ExceptObject];
+    /// <summary>The embedded bases of <paramref name="type"/>, and its real base classes (not <c>object</c> or a struct's <c>ValueType</c>).</summary>
+    private static List<INamedTypeSymbol> WithRealBases(INamedTypeSymbol type) => [.. Bases(type), .. type.BaseTypes.ExceptRootTypes];
 
     /// <summary>Whether a <paramref name="type"/> can implement the interface: it does, or (a class that isn't sealed) a subclass may.</summary>
     private static bool MayImplement(INamedTypeSymbol type, INamedTypeSymbol @interface) =>

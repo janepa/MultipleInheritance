@@ -177,7 +177,7 @@ internal static partial class TypeEmitter
         private void EmitConversions(CodeWriter w, List<BaseInfo> bases, List<INamedTypeSymbol> cases)
         {
             HashSet<string> userConversions = new(
-                UserConversions(_target).Select(m => m.ReturnType.ToDisplayString(KeyFormat)),
+                UserConversions(_target).Select(m => ConversionKey(m.ReturnType)),
                 StringComparer.Ordinal);
 
             var targets = new List<(INamedTypeSymbol Type, BaseInfo? Route)>();
@@ -196,7 +196,7 @@ internal static partial class TypeEmitter
                     if (IsLessAccessible(type)
                         || InheritsFrom(_target, type)
                         || type.IsSameAs(_target)
-                        || userConversions.Contains(type.ToDisplayString(KeyFormat)))
+                        || userConversions.Contains(ConversionKey(type)))
                     {
                         continue;
                     }
@@ -209,7 +209,7 @@ internal static partial class TypeEmitter
 
             foreach ((INamedTypeSymbol type, BaseInfo? route) in targets)
             {
-                userConversions.Add(type.ToDisplayString(KeyFormat));
+                userConversions.Add(ConversionKey(type));
             }
 
             EmitConversionsOfBases(w, bases, userConversions);
@@ -296,7 +296,7 @@ internal static partial class TypeEmitter
                 }
             }
 
-            return found.GroupBy(f => f.Symbol.ReturnType.ToDisplayString(KeyFormat))
+            return found.GroupBy(f => ConversionKey(f.Symbol.ReturnType))
                 .Where(group => !taken.Contains(group.Key) && group.First() is var first && group.All(f => f.Base == first.Base || f.Symbol.IsSameAs(first.Symbol)))
                 .Select(group => group.First())
                 .ToList();
@@ -312,13 +312,16 @@ internal static partial class TypeEmitter
                 List<BaseInfo> bases = BasesToAskFor(current);
                 if (bases.Count > 0)
                 {
-                    var taken = new HashSet<string>(UserConversions(current).Select(m => m.ReturnType.ToDisplayString(KeyFormat)), StringComparer.Ordinal);
+                    var taken = new HashSet<string>(UserConversions(current).Select(m => ConversionKey(m.ReturnType)), StringComparer.Ordinal);
                     result.AddRange(AskFor(current, nested => nested.ConversionsOfBases(bases, taken)).Select(c => (c.Declaring, c.Symbol)));
                 }
             }
 
             return result;
         }
+
+        /// <summary>The type as C# compares conversions: without the names in tuples. A nullable one ends with <c>?</c>.</summary>
+        private string ConversionKey(ITypeSymbol type) => WithoutNames(type).ToDisplayString(KeyFormat);
 
         private static IEnumerable<IMethodSymbol> UserConversions(INamedTypeSymbol type) =>
             type.GetMembers().OfType<IMethodSymbol>().Where(m => m.MethodKind == MethodKind.Conversion);

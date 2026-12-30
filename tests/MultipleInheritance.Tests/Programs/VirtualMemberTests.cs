@@ -468,4 +468,19 @@ public sealed class VirtualMemberTests : ProgramTests
             }
         }
         """);
+
+    [Fact]
+    public Task OverridesWithTypeParametersInsideOtherTypes() => Compiles("""
+        public unsafe class Hull
+        {
+            public virtual void Fill<T>(List<T>.Enumerator items) { }
+            public virtual void Copy<T>(T* items) where T : unmanaged { }
+        }
+
+        public unsafe partial class Amphibian : Car, Hull
+        {
+            public override void Fill<U>(List<U>.Enumerator items) { }
+            public override void Copy<U>(U* items) { }
+        }
+        """);
 }

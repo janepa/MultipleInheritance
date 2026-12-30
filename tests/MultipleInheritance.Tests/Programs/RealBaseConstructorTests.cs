@@ -103,7 +103,7 @@ public sealed class RealBaseConstructorTests : ProgramTests
         """);
 
     [Fact]
-    public Task NoConstructorInTheType_IsAnError() => Reports("CS7036", """
+    public Task NoConstructorInTheType_IsAnError() => Reports("CS7036 CS7036", """
         public class Van(string model)
         {
             public string Model => model;

@@ -417,4 +417,30 @@ public sealed class TypeCheckTests : ProgramTests
             }
         }
         """);
+
+    [Fact]
+    public Task ArrayOfFunctionPointers() => Runs("""
+        static unsafe class P
+        {
+            static void Main()
+            {
+                object o = new delegate*<int, void>[1];
+                var pointers = (delegate*<int, void>[])o;
+                Chk.Eq(1, pointers.Length);
+            }
+        }
+        """);
+
+    /// <summary>The two bases of the struct are both a <c>ValueType</c>, as every struct is.</summary>
+    [Fact]
+    public Task ImpossibleTestsNextToAStructWithSeveralBases_StayErrors() => Reports("CS8121 CS8121", """
+        public interface IShape { }
+        public partial struct Pixel : Engine, Tag, IShape { }
+
+        static class T
+        {
+            static bool A(IShape shape) => shape is int i && i > 0;
+            static bool B(object o) => o is int and long;
+        }
+        """);
 }

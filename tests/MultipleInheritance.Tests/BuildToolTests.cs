@@ -312,8 +312,10 @@ public sealed class BuildToolTests : IDisposable
         Assert.Equal(sees, rewritten.Length > 0 && File.ReadAllText(rewritten).Contains("IsSameObject"));
     }
 
-    [Fact]
-    public void Rewrite_SeesMembersThatOtherGeneratorsWrite()
+    [Theory]
+    [InlineData("object", "SelectedItem is Boat { Draft: 9 } or Car")]
+    [InlineData("Car", "SelectedItem == new Boat()")]
+    public void Rewrite_SeesMembersThatOtherGeneratorsWrite(string type, string test)
     {
         string generator = Path.Combine(_folder.FullName, "Other.dll");
         Assert.True(CSharpCompilation.Create(
@@ -327,22 +329,41 @@ public sealed class BuildToolTests : IDisposable
                 {
                     public void Initialize(IncrementalGeneratorInitializationContext context) =>
                         context.RegisterSourceOutput(context.AdditionalTextsProvider.Collect().Combine(context.AnalyzerConfigOptionsProvider), (output, input) =>
-                            output.AddSource("a.cs", "partial class Model { public object " + input.Left[0].GetText()
+                            output.AddSource("a.cs", "partial class Model { public " + input.Left[0].GetText()
                                 + (input.Right.GlobalOptions.TryGetValue("build_property.Suffix", out var suffix) ? suffix : "") + " => null; }"));
                 }
                 """, cancellationToken: TestContext.Current.CancellationToken)],
             GeneratorTests.References.Value.Append(MetadataReference.CreateFromFile(typeof(Compilation).Assembly.Location)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).Emit(generator, cancellationToken: TestContext.Current.CancellationToken).Success);
-        string code = Write("Code.cs", Source + "partial class Model { bool M() => SelectedItem is Boat { Draft: 9 } or Car; }");
+        string code = Write("Code.cs", Source + $"partial class Model {{ bool M() => {test}; }}");
 
         RunRewrite(
             "obj/",
             $"src={code}",
             $"analyzer={generator}",
-            $"additional={Write("name.txt", "Selected")}",
+            $"additional={Write("name.txt", type + " Selected")}",
             $"config={Write("a.globalconfig", "is_global = true\nbuild_property.Suffix = Item")}");
 
-        Assert.Contains("TypeTestInput", File.ReadAllText(File.ReadAllText(Path.Combine(_folder.FullName, "obj", "added.txt"))));
+        string rewritten = File.ReadAllText(File.ReadAllText(Path.Combine(_folder.FullName, "obj", "added.txt")));
+        Assert.Contains("SelectedItem", rewritten);
+        Assert.DoesNotContain(test, rewritten);
+    }
+
+    /// <summary>Old files are often not in UTF-8. The compiler reads the copy, which has to keep their text.</summary>
+    [Theory]
+    [InlineData("codePage=1251", "Чамец")]
+    [InlineData("codePage=", null)]
+    public void Rewrite_KeepsTheTextOfOldFiles(string codePage, string? expected)
+    {
+        string code = Path.Combine(_folder.FullName, "Code.cs");
+        File.WriteAllBytes(code, CodePagesEncodingProvider.Instance.GetEncoding(1251)!.GetBytes(
+            Source + "class Test { string Name = \"Чамец\"; bool M(object o) => o is Boat { Draft: 9 } or Car; }"));
+
+        RunRewrite("obj/", codePage, $"src={code}");
+
+        string rewritten = File.ReadAllText(File.ReadAllText(Path.Combine(_folder.FullName, "obj", "added.txt")));
+        Assert.Contains(expected ?? "string Name = ", rewritten);
+        Assert.DoesNotContain('\uFFFD', rewritten);
     }
 
     /// <summary>The copy is in the obj folder, which a relative path and '#line default' would lead to.</summary>

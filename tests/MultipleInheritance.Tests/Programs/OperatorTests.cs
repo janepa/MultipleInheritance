@@ -269,4 +269,12 @@ public sealed class OperatorTests : ProgramTests
             }
         }
         """);
+
+    /// <summary>For C#, the names in a tuple don't make another type. So neither conversion is generated.</summary>
+    [Fact]
+    public Task ConversionsToTuplesThatOnlyDifferInNames_AreLeftOut() => Compiles("""
+        public struct Point { public static implicit operator (int X, int Y)(Point p) => (1, 2); }
+        public struct Size { public static implicit operator (int W, int H)(Size s) => (3, 4); }
+        public partial struct Rect : Point, Size { }
+        """);
 }

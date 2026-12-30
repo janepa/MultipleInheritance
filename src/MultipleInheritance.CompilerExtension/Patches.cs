@@ -25,6 +25,7 @@ internal static partial class Patches
     private static PropertyInfo _publicSymbol = null!;
     private static PropertyInfo _declaringCompilation = null!;
     private static PropertyInfo _underlying = null!;
+    private static Type _functionType = null!;
 
     /// <summary>
     /// Applies every patch, or none. Returns why not, or null on success. <paramref name="replace"/>: another
@@ -38,6 +39,7 @@ internal static partial class Patches
             // Finds everything that the patches need, before the first one is applied.
             _publicSymbol = Property(CSharpType("Symbol"), "ISymbol");
             _declaringCompilation = Property(CSharpType("Symbol"), "DeclaringCompilation");
+            _functionType = CSharpType("Symbols.FunctionTypeSymbol");
             _underlying = Property(CSharpType("Symbols.PublicModel.Symbol"), "UnderlyingSymbol");
             patches = [.. ContextPatches(), .. TypeTestPatches(), .. ConversionPatches(), .. GenericCodePatches(), .. BaseListPatches(), .. OverridePatches()];
         }
@@ -72,6 +74,9 @@ internal static partial class Patches
 
         static HarmonyMethod? Wrap(MethodInfo? patch) => patch is null ? null : new HarmonyMethod(patch);
     }
+
+    /// <summary>The public form of one of the compiler's symbols. The type of a lambda or method group without a target has none.</summary>
+    private static object? PublicSymbol(object? symbol) => symbol is null || _functionType.IsInstanceOfType(symbol) ? null : _publicSymbol.GetValue(symbol);
 
     /// <summary>A method of the compiler, and the methods of this class that Harmony runs before or after it.</summary>
     private sealed class Patch(MethodInfo original)

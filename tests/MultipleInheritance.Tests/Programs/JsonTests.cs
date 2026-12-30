@@ -166,4 +166,23 @@ public sealed class JsonTests : ProgramTests
             }
         }
         """");
+
+    [Fact]
+    public Task GenericBase() => Runs(""""
+        using System.Text.Json;
+
+        public class Shelf<T> { public T? Top { get; set; } }
+
+        public partial class Named<T>(string label) : Car, Shelf<T> { public string Label => label; }
+
+        static class P
+        {
+            static void Main()
+            {
+                Named<int> named = JsonSerializer.Deserialize<Named<int>>("""{"Label":"x","Top":3}""")!;
+                Chk.Eq("x", named.Label);
+                Chk.Eq(3, named.Top);
+            }
+        }
+        """");
 }

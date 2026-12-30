@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Microsoft.CodeAnalysis;
+using static MultipleInheritance.Signatures;
 
 namespace MultipleInheritance.SourceGenerator;
 
@@ -187,7 +189,19 @@ internal static partial class TypeEmitter
 
         public HashSet<string> IndexerKeys { get; } = [with(StringComparer.Ordinal)];
 
+        public static readonly string[] AccessorPrefixes = ["get_", "set_", "add_", "remove_"];
+
         public bool Contains(string name) => MethodNames.Contains(name) || OtherNames.Contains(name);
+
+        /// <summary>Whether C# would accept the candidate next to these members, or it would hide one of them.</summary>
+        public bool ClashesWith(Candidate candidate) => candidate.Kind switch
+        {
+            // A property 'Speed' is also the methods 'get_Speed' and 'set_Speed' (CS0082).
+            CandidateKind.Method => MethodKeys.Contains(candidate.Key) || OtherNames.Contains(candidate.Name)
+                || AccessorPrefixes.Any(p => candidate.Name.StartsWith(p, StringComparison.Ordinal) && OtherNames.Contains(candidate.Name.Substring(p.Length))),
+            CandidateKind.Indexer => IndexerKeys.Contains(candidate.Key),
+            _ => Contains(candidate.Name) || AccessorPrefixes.Any(p => MethodNames.Contains(p + candidate.Name)),
+        };
 
         public void Add(ISymbol member)
         {

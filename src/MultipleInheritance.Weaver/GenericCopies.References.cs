@@ -324,29 +324,7 @@ internal sealed partial class GenericCopies
             return method;
         }
 
-        var reference = new MethodReference(method.Name, method.ReturnType, declaring)
-        {
-            HasThis = method.HasThis,
-            ExplicitThis = method.ExplicitThis,
-            CallingConvention = method.CallingConvention,
-        };
-        foreach (GenericParameter parameter in method.GenericParameters)
-        {
-            reference.GenericParameters.Add(new GenericParameter(parameter.Name, reference));
-        }
-
-        bool isImported = method.Module != module;
-        foreach (ParameterDefinition parameter in method.Parameters)
-        {
-            reference.Parameters.Add(new ParameterDefinition(isImported ? module.ImportReference(parameter.ParameterType, reference) : parameter.ParameterType));
-        }
-
-        if (isImported)
-        {
-            reference.ReturnType = module.ImportReference(method.ReturnType, reference);
-        }
-
-        return reference;
+        return (method.Module == module ? method : module.ImportReference(method)).WithDeclaringType(declaring);
     }
 
     // ------------------------------------------------------------------ the copy to refer to

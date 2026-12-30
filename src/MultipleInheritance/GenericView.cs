@@ -124,30 +124,39 @@ internal abstract class GenericView(object source)
         && (target.IsAssignableFrom(type) || Bases(type).Any(b => IsA(b, target)) || Factory(type, target) is not null);
 
     /// <summary>What the type and its base classes embed.</summary>
-    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Without the interface that lists the generic bases, they are not found: the cast fails, as it does without a view.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The same.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2055", Justification = "The type arguments are the type's own.")]
-    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The interface is only read, never called.")]
     private static IEnumerable<Type> Bases(Type type)
     {
         for (Type? current = type; current is not null; current = current.BaseType)
         {
-            foreach (CustomAttributeData attribute in current.GetCustomAttributesData())
+            foreach (Type embedded in EmbeddedBases(current))
             {
-                if (attribute.AttributeType is { IsGenericType: true } inherits && inherits.GetGenericTypeDefinition() == typeof(InheritsAttribute<>))
-                {
-                    yield return inherits.GetGenericArguments()[0];
-                }
+                yield return embedded;
             }
+        }
+    }
 
-            // As in src/Shared/DeclaredBases.cs: the bases that mention a type parameter.
-            if (current.GetNestedType(SharedNames.GenericBasesInterface, BindingFlags.Public | BindingFlags.NonPublic) is { } listed)
+    /// <summary>What the type itself embeds. The same as <c>DeclaredBases.Of</c> in src/Shared, which reads it from source code.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Without the interface that lists the generic bases, they are not found: the cast fails, as it does without a view.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The same.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2055", Justification = "The type arguments are the type's own.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The interface is only read, never called.")]
+    internal static IEnumerable<Type> EmbeddedBases(Type type)
+    {
+        foreach (CustomAttributeData attribute in type.GetCustomAttributesData())
+        {
+            if (attribute.AttributeType is { IsGenericType: true } inherits && inherits.GetGenericTypeDefinition() == typeof(InheritsAttribute<>))
             {
-                Type closed = current.IsGenericType ? listed.MakeGenericType(current.GetGenericArguments()) : listed;
-                foreach (ParameterInfo parameter in closed.GetMethods().SelectMany(m => m.GetParameters()))
-                {
-                    yield return parameter.ParameterType;
-                }
+                yield return inherits.GetGenericArguments()[0];
+            }
+        }
+
+        // The bases that mention a type parameter.
+        if (type.GetNestedType(SharedNames.GenericBasesInterface, BindingFlags.Public | BindingFlags.NonPublic) is { } listed)
+        {
+            Type closed = type.IsGenericType ? listed.MakeGenericType(type.GetGenericArguments()) : listed;
+            foreach (ParameterInfo parameter in closed.GetMethods().SelectMany(m => m.GetParameters()))
+            {
+                yield return parameter.ParameterType;
             }
         }
     }

@@ -66,22 +66,23 @@ internal static partial class Patches
         try
         {
             if (_inferrerCompilation.GetValue(__instance) is CSharpCompilation compilation && CompilerExtension.IsEnabled(compilation)
-                && _publicSymbol.GetValue(source) is ITypeSymbol from
-                && _publicSymbol.GetValue(target) is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } to
+                && PublicSymbol(source) is ITypeSymbol from
+                && PublicSymbol(target) is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } to
                 && TypeRelations.OnlyBase(from, to) is { } found)
             {
                 _exactInference.Invoke(__instance, [_underlying.GetValue(found), target, Activator.CreateInstance(_useSiteInfo)]);
                 __result = true;
             }
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: T stays unknown
         }
     }
 
+    /// <summary>The constraints that this thread is checking, by the declarations of the type argument and the constraint.</summary>
     [ThreadStatic]
-    private static bool _checksConstraint;
+    private static HashSet<(ISymbol Argument, ISymbol Constraint)>? _checkedConstraints;
 
     /// <summary>
     /// <c>Repair(amphibian)</c>, where <c>void Repair&lt;T&gt;(T boat) where T : Boat</c>. .NET checks the constraint too, so this is
@@ -90,30 +91,39 @@ internal static partial class Patches
     /// </summary>
     private static bool ConstraintPrefix(object containingSymbol, object args, object typeArgument, object constraintType)
     {
-        // 'class Leaf : Car, Node<Leaf>', where 'Node<T> where T : Node<T>', asks again while its bases are read. The first check decides.
-        if (_checksConstraint)
-        {
-            return false;
-        }
-
-        _checksConstraint = true;
+        (ISymbol, ISymbol)? check = null;
         try
         {
-            return !(_constraintCompilation.GetValue(args) is CSharpCompilation compilation && CompilerExtension.HasGenerics(compilation)
-                && _publicSymbol.GetValue(_annotatedType.GetValue(constraintType)) is INamedTypeSymbol { TypeKind: TypeKind.Class } constraint
-                && _publicSymbol.GetValue(_annotatedType.GetValue(typeArgument)) is ITypeSymbol argument
-                && TypeRelations.OnlyEmbeds(argument, constraint)
+            if (_constraintCompilation.GetValue(args) is not CSharpCompilation compilation || !CompilerExtension.HasGenerics(compilation)
+                || PublicSymbol(_annotatedType.GetValue(constraintType)) is not INamedTypeSymbol { TypeKind: TypeKind.Class } constraint
+                || PublicSymbol(_annotatedType.GetValue(typeArgument)) is not ITypeSymbol argument)
+            {
+                return true;
+            }
+
+            // 'class Leaf : Car, Node<Leaf>', where 'Node<T> where T : Node<T>', asks again while its bases are read. The first check decides.
+            _checkedConstraints ??= [];
+            if (!_checkedConstraints.Add((argument.OriginalDefinition, constraint.OriginalDefinition)))
+            {
+                return false;
+            }
+
+            check = (argument.OriginalDefinition, constraint.OriginalDefinition);
+            return !(TypeRelations.OnlyEmbeds(argument, constraint)
                 && (_declaringCompilation.GetValue(containingSymbol) is CSharpCompilation declaring
                     ? CompilerExtension.HasGenerics(declaring)
-                    : _publicSymbol.GetValue(containingSymbol) is ISymbol { ContainingAssembly: { } library } && CompilerExtension.HasGenerics(library)));
+                    : PublicSymbol(containingSymbol) is ISymbol { ContainingAssembly: { } library } && CompilerExtension.HasGenerics(library)));
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             return true; // never break the compiler: the error stays
         }
         finally
         {
-            _checksConstraint = false;
+            if (check is { } done)
+            {
+                _checkedConstraints!.Remove(done);
+            }
         }
     }
 
@@ -135,7 +145,7 @@ internal static partial class Patches
                 __result = _implicitReference;
             }
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: the error stays
         }
@@ -155,8 +165,8 @@ internal static partial class Patches
     {
         try
         {
-            if (_publicSymbol.GetValue(delegateType) is not INamedTypeSymbol { DelegateInvokeMethod: { } invoke }
-                || _publicSymbol.GetValue(method) is not IMethodSymbol named
+            if (PublicSymbol(delegateType) is not INamedTypeSymbol { DelegateInvokeMethod: { } invoke }
+                || PublicSymbol(method) is not IMethodSymbol named
                 || _binderCompilation.GetValue(__instance) is not CSharpCompilation compilation || !CompilerExtension.HasGenerics(compilation))
             {
                 return true;
@@ -179,7 +189,7 @@ internal static partial class Patches
 
             return !__result;
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             return true; // never break the compiler: the error stays
         }
@@ -194,7 +204,7 @@ internal static partial class Patches
     {
         try
         {
-            if (returnType is null || Found(__result) is not null || _publicSymbol.GetValue(returnType) is not ITypeSymbol wanted
+            if (returnType is null || Found(__result) is not null || PublicSymbol(returnType) is not ITypeSymbol wanted
                 || _binderCompilation.GetValue(__instance) is not CSharpCompilation compilation || !CompilerExtension.HasGenerics(compilation))
             {
                 return;
@@ -208,14 +218,14 @@ internal static partial class Patches
                 __result = resolution;
             }
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: the error stays
         }
 
         static IMethodSymbol? Found(object resolution) =>
             _overloadResult.GetValue(resolution) is { } result && _overloadSucceeded.GetValue(result) is true
-                ? _publicSymbol.GetValue(_overloadMember.GetValue(_validResult.GetValue(result))) as IMethodSymbol
+                ? PublicSymbol(_overloadMember.GetValue(_validResult.GetValue(result))) as IMethodSymbol
                 : null;
     }
 

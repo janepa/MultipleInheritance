@@ -31,18 +31,22 @@ internal sealed class RuntimeHelpers
         _memberwiseClone = new MethodReference("MemberwiseClone", obj, runtimeType) { HasThis = false };
         _memberwiseClone.Parameters.Add(new ParameterDefinition(obj));
 
-        IsInst = Create(module, runtimeType, "IsInst", _ => obj);
-        CastClass = Create(module, runtimeType, "CastClass", _ => obj);
-        UnboxAny = Create(module, runtimeType, "UnboxAny", t => t);
-        Unbox = Create(module, runtimeType, "Unbox", t => new ByReferenceType(t));
+        IsInst = TypeTest("IsInst", _ => obj);
+        CastClass = TypeTest("CastClass", _ => obj);
+        UnboxAny = TypeTest("UnboxAny", t => t);
+        Unbox = TypeTest("Unbox", t => new ByReferenceType(t));
+
+        MethodReference TypeTest(string name, Func<GenericParameter, TypeReference> returnType) => Generic(runtimeType, name, (helper, t) =>
+        {
+            helper.ReturnType = returnType(t);
+            helper.Parameters.Add(new ParameterDefinition(obj));
+        });
     }
 
     private readonly ModuleDefinition _module;
     private readonly TypeReference _runtimeType;
     private readonly TypeReference _expressionsType;
     private readonly MethodReference _memberwiseClone;
-    private readonly Dictionary<string, MethodReference> _sequenceHelpers = [with(StringComparer.Ordinal)];
-
     /// <summary>The runtime's version of a .NET method that tests or copies objects itself; null for any other method.</summary>
     public MethodReference? Replacement(MethodReference called)
     {
@@ -63,17 +67,12 @@ internal sealed class RuntimeHelpers
             return null;
         }
 
-        if (!_sequenceHelpers.TryGetValue(instance.Name, out MethodReference? helper))
+        MethodReference sequenceHelper = Generic(_runtimeType, instance.Name, (helper, t) =>
         {
-            helper = new MethodReference(instance.Name, _module.TypeSystem.Void, _runtimeType) { HasThis = false };
-            var t = new GenericParameter("T", helper);
-            helper.GenericParameters.Add(t);
             helper.ReturnType = new GenericInstanceType(returned.ElementType) { GenericArguments = { t } };
             helper.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
-            _sequenceHelpers.Add(instance.Name, helper);
-        }
-
-        return new GenericInstanceMethod(helper) { GenericArguments = { argument } };
+        });
+        return new GenericInstanceMethod(sequenceHelper) { GenericArguments = { argument } };
     }
 
     /// <summary><c>expression.Compile()</c>, <c>list.AsQueryable()</c>, and what makes a cast of an expression tree.</summary>
@@ -91,7 +90,7 @@ internal sealed class RuntimeHelpers
         if (called.Name == "Compile" && called.HasThis && called.DeclaringType is GenericInstanceType { GenericArguments: [var type] }
             && declaring.FullName == "System.Linq.Expressions.Expression`1" && HasKnownParameters())
         {
-            return Generic(type, (helper, t) =>
+            return WithArgument(type, (helper, t) =>
             {
                 helper.ReturnType = t;
                 helper.Parameters.Add(new ParameterDefinition(new GenericInstanceType(declaring) { GenericArguments = { t } }));
@@ -102,7 +101,7 @@ internal sealed class RuntimeHelpers
         if (called is GenericInstanceMethod { GenericArguments: [var element], ElementMethod: { Parameters: [{ ParameterType: GenericInstanceType source }], ReturnType: GenericInstanceType returned } }
             && called.Name == "AsQueryable" && declaring.FullName == "System.Linq.Queryable")
         {
-            return Generic(element, (helper, t) =>
+            return WithArgument(element, (helper, t) =>
             {
                 helper.ReturnType = new GenericInstanceType(returned.ElementType) { GenericArguments = { t } };
                 helper.Parameters.Add(new ParameterDefinition(new GenericInstanceType(source.ElementType) { GenericArguments = { t } }));
@@ -129,14 +128,8 @@ internal sealed class RuntimeHelpers
             }
         }
 
-        GenericInstanceMethod Generic(TypeReference argument, Action<MethodReference, GenericParameter> complete)
-        {
-            var helper = new MethodReference(called.Name, _module.TypeSystem.Void, _expressionsType) { HasThis = false };
-            var t = new GenericParameter("T", helper);
-            helper.GenericParameters.Add(t);
-            complete(helper, t);
-            return new GenericInstanceMethod(helper) { GenericArguments = { argument } };
-        }
+        GenericInstanceMethod WithArgument(TypeReference argument, Action<MethodReference, GenericParameter> complete) =>
+            new(Generic(_expressionsType, called.Name, complete)) { GenericArguments = { argument } };
     }
 
     public MethodReference IsInst { get; }
@@ -147,13 +140,14 @@ internal sealed class RuntimeHelpers
 
     public MethodReference Unbox { get; }
 
-    private static MethodReference Create(ModuleDefinition module, TypeReference declaringType, string name, Func<GenericParameter, TypeReference> returnType)
+    /// <summary>A static method with one type parameter.</summary>
+    /// <param name="complete">Sets the return type and adds the parameters.</param>
+    private MethodReference Generic(TypeReference declaringType, string name, Action<MethodReference, GenericParameter> complete)
     {
-        var method = new MethodReference(name, module.TypeSystem.Void, declaringType) { HasThis = false };
-        var t = new GenericParameter("T", method);
-        method.GenericParameters.Add(t);
-        method.ReturnType = returnType(t);
-        method.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
-        return method;
+        var helper = new MethodReference(name, _module.TypeSystem.Void, declaringType) { HasThis = false };
+        var t = new GenericParameter("T", helper);
+        helper.GenericParameters.Add(t);
+        complete(helper, t);
+        return helper;
     }
 }

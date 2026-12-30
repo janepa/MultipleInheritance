@@ -51,7 +51,7 @@ internal static partial class Patches
         try
         {
             if (__state < 0 || Bag(diagnostics) is not { } bag
-                || _publicSymbol.GetValue(__instance) is not INamedTypeSymbol { TypeKind: TypeKind.Class } target
+                || PublicSymbol(__instance) is not INamedTypeSymbol { TypeKind: TypeKind.Class } target
                 || _declaringCompilation.GetValue(__instance) is not CSharpCompilation compilation
                 || !CompilerExtension.IsEnabled(compilation))
             {
@@ -60,7 +60,7 @@ internal static partial class Patches
 
             RemoveErrors(bag, __state, d => IsEmbeddedOverrideError(d, target));
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: the errors stay
         }
@@ -123,7 +123,7 @@ internal static partial class Patches
 
         try
         {
-            if (_publicSymbol.GetValue(overridingMethod) is not IMethodSymbol { ContainingType: { TypeKind: TypeKind.Class } type } method
+            if (PublicSymbol(overridingMethod) is not IMethodSymbol { ContainingType: { TypeKind: TypeKind.Class } type } method
                 || _declaringCompilation.GetValue(overridingMethod) is not CSharpCompilation compilation
                 || !CompilerExtension.IsEnabled(compilation)
                 || SignatureId(method) is not { } signature)
@@ -152,7 +152,7 @@ internal static partial class Patches
 
             __result = inherited is null ? null : _underlying.GetValue(inherited);
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: the override has no constraints
         }
@@ -168,28 +168,14 @@ internal static partial class Patches
                 : null;
     }
 
-    private static bool SameSignature(ISymbol a, ISymbol b) => (a, b) switch
+    /// <summary>The same signature, down to <c>ref</c>, <c>in</c> and <c>out</c>.</summary>
+    private static bool SameSignature(ISymbol a, ISymbol b)
     {
-        (IMethodSymbol x, IMethodSymbol y) => x.Arity == y.Arity
-            && x.Parameters.Length == y.Parameters.Length
-            && x.Parameters.Zip(y.Parameters, (p, q) => p.RefKind == q.RefKind && SameType(p.Type, q.Type)).All(same => same),
-        (IPropertySymbol x, IPropertySymbol y) => x.IsIndexer == y.IsIndexer
-            && x.Parameters.Length == y.Parameters.Length
-            && x.Parameters.Zip(y.Parameters, (p, q) => p.RefKind == q.RefKind && SameType(p.Type, q.Type)).All(same => same),
-        (IEventSymbol, IEventSymbol) => true,
-        _ => false,
-    };
+        return Signatures.AreSame(a, b) && RefKinds(a).SequenceEqual(RefKinds(b));
 
-    /// <summary>The same type, a method type parameter matching by position.</summary>
-    private static bool SameType(ITypeSymbol a, ITypeSymbol b) => (a, b) switch
-    {
-        (ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } x, ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } y) => x.Ordinal == y.Ordinal,
-        (IArrayTypeSymbol x, IArrayTypeSymbol y) => x.Rank == y.Rank && SameType(x.ElementType, y.ElementType),
-        (INamedTypeSymbol { IsGenericType: true } x, INamedTypeSymbol { IsGenericType: true } y) =>
-            x.OriginalDefinition.IsSameAs(y.OriginalDefinition)
-            && x.TypeArguments.Zip(y.TypeArguments, SameType).All(same => same),
-        _ => a.IsSameAs(b),
-    };
+        static IEnumerable<RefKind> RefKinds(ISymbol member) =>
+            (member is IMethodSymbol method ? method.Parameters : member is IPropertySymbol property ? property.Parameters : []).Select(p => p.RefKind);
+    }
 
     /// <summary>
     /// <c>base.Write(value)</c> in a type that overrides or hides <c>Write</c> of an embedded base: when no real base class has
@@ -211,7 +197,7 @@ internal static partial class Patches
             };
             if (__result is null
                 || name is null
-                || _publicSymbol.GetValue(_containingType.GetValue(__instance)!) is not INamedTypeSymbol { TypeKind: TypeKind.Class } type
+                || PublicSymbol(_containingType.GetValue(__instance)!) is not INamedTypeSymbol { TypeKind: TypeKind.Class } type
                 || _binderCompilation.GetValue(__instance) is not CSharpCompilation compilation
                 || !CompilerExtension.IsEnabled(compilation))
             {
@@ -240,7 +226,7 @@ internal static partial class Patches
                 __result = _updateBase.Invoke(__result, [internalType]);
             }
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: 'base' stays the real base class
         }
@@ -304,7 +290,7 @@ internal static partial class Patches
                 __result = (SymbolInfo)_symbolInfo.Invoke([mapped ?? symbol, mappedCandidates, __result.CandidateReason]);
             }
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             // never break the compiler: the generated interface's member stays
         }

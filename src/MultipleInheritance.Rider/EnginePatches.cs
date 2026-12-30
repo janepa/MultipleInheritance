@@ -130,7 +130,7 @@ internal static class EnginePatches
                 Find("Resolve.OverloadResolution.OverloadResolutionEngine+TypeInferenceState", "LowerBoundInference", typeof(IExpressionType), typeof(IType), typeof(bool)),
                 typeof(bool), nameof(InferencePostfix)),
             ("CSharpTypeConstraintsVerifier.ValidateTypeArgument", typeArgument, typeof(TypeArgumentValidationResult), nameof(TypeArgumentPrefix)),
-            ("CSharpTypeConstraintsVerifier.ValidateTypeArgument", typeArgument, typeof(TypeArgumentValidationResult), nameof(TypeArgumentPostfix)),
+            ("CSharpTypeConstraintsVerifier.ValidateTypeArgument", typeArgument, typeof(TypeArgumentValidationResult), nameof(TypeArgumentFinalizer)),
             ("CSharpTypeConstraintsVerifier.SatisfiesSuperTypeConstraint",
                 Find("CSharpTypeConstraintsVerifier", "SatisfiesSuperTypeConstraint", typeof(IType), typeof(IType), typeof(bool)),
                 typeof(bool), nameof(ConstraintPostfix)),
@@ -330,7 +330,7 @@ internal static class EnginePatches
         {
             if (__result.Kind != ConversionKind.NoConversion && from is not null
                 && _conversionModule!.GetValue(__instance) is IPsiModule module
-                && TypeRelations.MayEmbed(to, from, module))
+                && TypeRelations.IsDowncast(from, to, module))
             {
                 __result = Conversion.NoConversion;
             }
@@ -439,7 +439,7 @@ internal static class EnginePatches
 
     private static void TypeArgumentPrefix(ITypeParameter typeParameter, out ITypeParameter? __state) => (__state, _constrained) = (_constrained, typeParameter);
 
-    private static void TypeArgumentPostfix(ITypeParameter? __state) => _constrained = __state;
+    private static void TypeArgumentFinalizer(ITypeParameter? __state) => _constrained = __state;
 
     /// <summary>
     /// <c>Repair(amphibian)</c>, where <c>void Repair&lt;T&gt;(T boat) where T : Boat</c>: in this project, or a library that the
@@ -451,7 +451,7 @@ internal static class EnginePatches
         {
             if (!__result && _constrained is { } parameter
                 && _constraintModule!.GetValue(__instance) is IPsiModule module && Package.HasGenerics(module)
-                && TypeRelations.Embeds(typeArgument, superType)
+                && TypeRelations.OnlyEmbeds(typeArgument, superType)
                 && (Equals(parameter.Module, module) || Package.HasGenerics(parameter.Module)))
             {
                 __result = true;
@@ -502,7 +502,7 @@ internal static class EnginePatches
 
     private static bool Converts(IType from, IType to, bool isReference, IPsiModule module) =>
         TypeEqualityComparer.Default.Equals(from, to)
-        || !isReference && (module.GetTypeConversionRule().ImplicitReferenceConversionExist(from, to) || TypeRelations.Embeds(from, to));
+        || !isReference && (module.GetTypeConversionRule().ImplicitReferenceConversionExist(from, to) || TypeRelations.OnlyEmbeds(from, to));
 
     // ------------------------------------------------------------------ operators, extension methods, overrides, errors
 

@@ -51,7 +51,7 @@ public abstract class ProgramTests
     }
 
     /// <summary>
-    /// The code gives exactly these errors and warnings, separated by spaces: no others are accepted, neither in the code
+    /// The code gives exactly these errors and warnings, each as often as it is listed here. No others are accepted, neither in the code
     /// as written (what an IDE shows) nor in the rewritten code. If there are only warnings, a <c>Main</c> runs too.
     /// </summary>
     protected Task Reports(string diagnostics, [StringSyntax(Language.CSharp)] string code, [StringSyntax(Language.CSharp)] params string[] otherFiles) =>
@@ -68,8 +68,9 @@ public abstract class ProgramTests
 
         (Compilation generated, List<Diagnostic> diagnostics) = await Check(compilation);
         Assert.True(
-            expected.Order().SequenceEqual(diagnostics.Select(d => d.Id).Distinct().Order()),
+            expected.Order().SequenceEqual(diagnostics.Select(d => d.Id).Order()),
             $"Expected '{string.Join(" ", expected)}', but got:\n{string.Join("\n", diagnostics)}");
+        Assert.Null(CompilerExtension.CompilerExtension.SwallowedException);
         if (!runs || diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
         {
             return;
@@ -157,7 +158,7 @@ public abstract class ProgramTests
             Assert.True(result.Success, string.Join("\n", result.Diagnostics));
             if (weave)
             {
-                IlWeaver.Weave(path, typeof(InheritanceRuntime).Assembly.Location, GeneratorTests.References.Value.Select(r => r.Display!), null);
+                Assert.Empty(IlWeaver.Weave(path, typeof(InheritanceRuntime).Assembly.Location, GeneratorTests.References.Value.Select(r => r.Display!), null).Warnings);
             }
 
             Assembly assembly = context.LoadFromStream(new MemoryStream(File.ReadAllBytes(path)));

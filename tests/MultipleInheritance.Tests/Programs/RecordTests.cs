@@ -342,7 +342,7 @@ public sealed class RecordTests : ProgramTests
         """);
 
     [Fact]
-    public Task Equality_OfTwoRecordsWithTheSameBase() => Reports("CS0252", """
+    public Task Equality_OfTwoRecordsWithTheSameBase() => Reports("CS0252 CS0252", """
         public record Letter;
 
         public partial record Notice : object, Letter;

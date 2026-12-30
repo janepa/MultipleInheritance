@@ -209,7 +209,7 @@ public sealed class CallTests : ProgramTests
         """);
 
     [Fact]
-    public Task ImpossibleCasts_StayErrors() => Reports("CS0030", """
+    public Task ImpossibleCasts_StayErrors() => Reports("CS0030 CS0030", """
         class Hull { } class Other { } partial class Amph : object, Hull { }
         class P { object M(Hull h, Other o) => (Other)h; object N(string s) => (Hull)s; }
         """);

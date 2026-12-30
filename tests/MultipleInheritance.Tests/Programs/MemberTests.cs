@@ -7,7 +7,7 @@ namespace MultipleInheritance.Tests.Programs;
 public sealed class MemberTests : ProgramTests
 {
     [Fact]
-    public Task AmbiguousMembers_AreResolvedByDeclaringThem() => Reports("CS0067", """
+    public Task AmbiguousMembers_AreResolvedByDeclaringThem() => Reports("CS0067 CS0067", """
         public class W1
         {
             public int Size;
@@ -389,7 +389,7 @@ public sealed class MemberTests : ProgramTests
         """);
 
     [Fact]
-    public Task CallThatChangesACopyOfAField_IsReported() => Reports("MI0014", """
+    public Task CallThatChangesACopyOfAField_IsReported() => Reports("MI0014 MI0014 MI0014 MI0014 MI0014", """
         public struct Counter
         {
             public int Count;

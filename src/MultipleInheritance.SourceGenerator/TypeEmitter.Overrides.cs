@@ -5,6 +5,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using static MultipleInheritance.Signatures;
 
 namespace MultipleInheritance.SourceGenerator;
 
@@ -207,18 +208,11 @@ internal static partial class TypeEmitter
 
         private bool CanBeLeftOpen(ISymbol member, BaseInfo b, MemberSet existing)
         {
-            bool isTaken = member switch
-            {
-                IMethodSymbol { MethodKind: MethodKind.Ordinary } m => existing.MethodKeys.Contains(MethodKey(m)) || existing.OtherNames.Contains(m.Name),
-                IPropertySymbol { IsIndexer: true } p => existing.IndexerKeys.Contains(IndexerKey(p)),
-                IPropertySymbol or IEventSymbol => existing.Contains(member.Name),
-                _ => true,
-            };
-            return !isTaken
+            return CreateCandidate(member, b) is { } candidate
+                && !existing.ClashesWith(candidate)
                 && OverrideAccessibility(member) is not null
                 && !(member is IPropertySymbol property && new[] { property.GetMethod, property.SetMethod }.Any(a => a is not null && OverrideAccessibility(a) is null))
                 && !TypesOf(member).Any(IsLessAccessible)
-                && CreateCandidate(member, b) is not null
                 && _openMembers.All(o => o.Name != member.Name || o.Kind == CandidateKind.Indexer
                     || (o.Symbol.Kind == member.Kind && (!HasSameSignature(o.Symbol, member) || OverrideProblem(o.Symbol, member) is null)));
         }
@@ -371,13 +365,7 @@ internal static partial class TypeEmitter
             return null;
         }
 
-        private static bool HasSameSignature(ISymbol candidate, ISymbol member) => !candidate.IsStatic && candidate.Name == member.Name && (candidate, member) switch
-        {
-            (IMethodSymbol x, IMethodSymbol y) => x.MethodKind == MethodKind.Ordinary && MethodKey(x) == MethodKey(y),
-            (IPropertySymbol x, IPropertySymbol y) => x.IsIndexer == y.IsIndexer && (!x.IsIndexer || IndexerKey(x) == IndexerKey(y)),
-            (IEventSymbol, IEventSymbol) => true,
-            _ => false,
-        };
+        private static bool HasSameSignature(ISymbol candidate, ISymbol member) => !candidate.IsStatic && Signatures.AreSame(candidate, member);
 
         /// <summary>Why <paramref name="own"/> cannot override <paramref name="inherited"/>, in C#'s terms; null if it can.</summary>
         private string? OverrideProblem(ISymbol own, ISymbol inherited)
@@ -483,7 +471,7 @@ internal static partial class TypeEmitter
         /// </summary>
         private string? SubclassConstructorArguments(INamedTypeSymbol type)
         {
-            if (HasRequiredMembers(type))
+            if (HasRequiredMembers(type) || NeedsBases(type))
             {
                 return null;
             }
@@ -507,7 +495,7 @@ internal static partial class TypeEmitter
 
         /// <summary>The constructors that a constructor of the target can call to create the base, and a subclass too.</summary>
         private IEnumerable<IMethodSymbol> CreatingConstructors(INamedTypeSymbol type) =>
-            type.IsAbstract || HasRequiredMembers(type)
+            type.IsAbstract || HasRequiredMembers(type) || NeedsBases(type)
                 ? []
                 : type.InstanceConstructors.Where(c => !IsObsolete(c) && !c.IsVararg && OverrideAccessibility(c) is not null
                     && !CopiesARecord(c)

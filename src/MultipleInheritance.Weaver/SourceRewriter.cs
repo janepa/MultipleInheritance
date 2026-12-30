@@ -85,10 +85,15 @@ public static partial class SourceRewriter
             SemanticModel? model = null;
             return tree.GetRoot(ct).DescendantNodes().Any(n => n switch
             {
-                BinaryExpressionSyntax b => MayComparePartsOf(b) && ComparesPartsOf(b, model ??= generated.GetSemanticModel(tree), universe, ct),
-                WithExpressionSyntax w => CopiesClassBases(w, model ??= generated.GetSemanticModel(tree), universe, ct),
+                BinaryExpressionSyntax b => MayComparePartsOf(b) && (ComparesPartsOf(b, Model(), universe, ct) || IsUnknown(b.Left) || IsUnknown(b.Right)),
+                WithExpressionSyntax w => CopiesClassBases(w, Model(), universe, ct) || IsUnknown(w.Expression),
                 _ => false,
             });
+
+            SemanticModel Model() => model ??= generated.GetSemanticModel(tree);
+
+            // Maybe a member that another generator writes. Those only run for a file with errors that is in the list.
+            bool IsUnknown(ExpressionSyntax expression) => others is not null && Model().GetTypeInfo(expression, ct).Type is IErrorTypeSymbol;
         }
 
         List<(SemanticModel, List<TextSpan>)> Bind(Compilation bound) => trees.AsParallel().AsOrdered().WithCancellation(ct)

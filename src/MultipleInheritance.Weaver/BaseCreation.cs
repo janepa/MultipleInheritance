@@ -124,17 +124,13 @@ internal static class BaseCreation
                 var instance = new GenericInstanceMethod(reference);
                 foreach (GenericParameter parameter in method.GenericParameters)
                 {
-                    reference.GenericParameters.Add(new GenericParameter(parameter.Name, reference));
                     instance.GenericArguments.Add(parameter);
                 }
 
                 reference = instance;
             }
 
-            method.Body = new MethodBody(method);
-            method.DebugInformation.SequencePoints.Clear();
-            method.DebugInformation.Scope = null;
-            ILProcessor il = method.Body.GetILProcessor();
+            ILProcessor il = method.StartNewBody();
             il.Emit(OpCodes.Ldarg_0);
             foreach (ParameterDefinition parameter in method.Parameters)
             {
@@ -159,53 +155,8 @@ internal static class BaseCreation
     /// The instructions that may have put each value on the stack before <paramref name="end"/>; several for
     /// <c>x ? new Boat("a") : new Boat("b")</c>. Null if that can't be told.
     /// </summary>
-    private static List<HashSet<Instruction>>? Sources(MethodBody body, Instruction end)
-    {
-        var states = new Dictionary<Instruction, List<HashSet<Instruction>>> { [body.Instructions[0]] = [] };
-        var pending = new Queue<Instruction>([body.Instructions[0]]);
-        while (pending.Count > 0)
-        {
-            Instruction instruction = pending.Dequeue();
-            if (instruction == end)
-            {
-                continue;
-            }
-
-            var stack = new List<HashSet<Instruction>>(states[instruction]);
-            int popped = IlStack.Popped(instruction, stack.Count);
-            if (popped > stack.Count)
-            {
-                return null;
-            }
-
-            HashSet<Instruction>? duplicated = instruction.OpCode == OpCodes.Dup ? stack[^1] : null;
-            stack.RemoveRange(stack.Count - popped, popped);
-            for (int i = 0; i < IlStack.Pushed(instruction); i++)
-            {
-                stack.Add(duplicated ?? [instruction]);
-            }
-
-            foreach (Instruction next in IlStack.Successors(instruction))
-            {
-                if (!states.TryGetValue(next, out List<HashSet<Instruction>>? known))
-                {
-                    states[next] = stack;
-                    pending.Enqueue(next);
-                }
-                else if (known.Count != stack.Count)
-                {
-                    return null;
-                }
-                else if (!known.Zip(stack, (x, y) => x.IsSupersetOf(y)).All(contains => contains))
-                {
-                    states[next] = known.Zip(stack, (x, y) => new HashSet<Instruction>(x.Concat(y))).ToList();
-                    pending.Enqueue(next);
-                }
-            }
-        }
-
-        return states.GetValueOrDefault(end);
-    }
+    private static List<HashSet<Instruction>>? Sources(MethodBody body, Instruction end) =>
+        IlStack.Follow<Instruction>(body, handlers: [], (instruction, _) => instruction, end)?.GetValueOrDefault(end);
 
     /// <summary>
     /// The base constructor may call an overridden member, which needs the owner. C# can only set the field afterwards

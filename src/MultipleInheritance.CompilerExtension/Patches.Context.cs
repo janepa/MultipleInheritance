@@ -25,9 +25,12 @@ internal static partial class Patches
     /// else tells which compilation a check belongs to: the decision DAG of a pattern is built right after
     /// the binder checked that pattern, on the same thread, and its entry points can be inlined (the JIT of
     /// .NET Framework, which Visual Studio runs the compiler on, does), so their hooks don't always run.
+    /// Weak, so that an idle thread of an IDE doesn't keep an old compilation in memory.
     /// </summary>
     [ThreadStatic]
-    private static CSharpCompilation? _last;
+    private static WeakReference<CSharpCompilation>? _last;
+
+    private static CSharpCompilation? Last => _last is not null && _last.TryGetTarget(out CSharpCompilation? last) ? last : null;
 
     /// <summary>What the compiler is doing when a patched check runs.</summary>
     private enum Mode
@@ -99,7 +102,11 @@ internal static partial class Patches
     {
         var replaced = new Context { Compilation = _current, PatternSyntax = _patternSyntax, Mode = _mode };
         _current = compilation ?? _current;
-        _last = _current ?? _last;
+        if (_current is not null && _current != Last)
+        {
+            _last = new WeakReference<CSharpCompilation>(_current);
+        }
+
         _patternSyntax = patternSyntax;
         _mode = mode;
         return replaced;
@@ -176,7 +183,7 @@ internal static partial class Patches
     /// tells which compilation asks.
     /// </summary>
     private static bool IsEnabledFor(object conversions, object type) =>
-        (CompiledBy(conversions) ?? _declaringCompilation.GetValue(type) as CSharpCompilation ?? _last) is not { } compilation || CompilerExtension.IsEnabled(compilation);
+        (CompiledBy(conversions) ?? _declaringCompilation.GetValue(type) as CSharpCompilation ?? Last) is not { } compilation || CompilerExtension.IsEnabled(compilation);
 
     private static bool Related(object source, object target, CSharpCompilation? compilation, bool sameObject = false)
     {
@@ -186,8 +193,8 @@ internal static partial class Patches
             // 'and' only narrowed the original object to it). The type it is tested for may also be a struct base
             // (`boat is Engine e`, `amphibian as Engine?`). Either side may be an interface that the type that
             // inherits implements (`amphibian is Engine e and IAmphibious a`, `amphibious is Engine e`).
-            if ((_publicSymbol.GetValue(source) as ITypeSymbol)?.WithoutNullable is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct or TypeKind.Interface } sourceType
-                || (_publicSymbol.GetValue(target) as ITypeSymbol)?.WithoutNullable is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct or TypeKind.Interface } targetType
+            if ((PublicSymbol(source) as ITypeSymbol)?.WithoutNullable is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct or TypeKind.Interface } sourceType
+                || (PublicSymbol(target) as ITypeSymbol)?.WithoutNullable is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct or TypeKind.Interface } targetType
                 || sourceType.TypeKind == TypeKind.Interface && targetType.TypeKind == TypeKind.Interface)
             {
                 return false;
@@ -196,7 +203,7 @@ internal static partial class Patches
             compilation ??= _current
                 ?? _declaringCompilation.GetValue(source) as CSharpCompilation
                 ?? _declaringCompilation.GetValue(target) as CSharpCompilation
-                ?? _last;
+                ?? Last;
             if (compilation is not null && !CompilerExtension.IsEnabled(compilation))
             {
                 return false;
@@ -206,7 +213,7 @@ internal static partial class Patches
                 ? TypeRelations.Inherits(sourceType, targetType)
                 : TypeRelations.Related(sourceType, targetType, compilation, sameObject);
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             return false; // never break the compiler: fall back to the standard rules
         }

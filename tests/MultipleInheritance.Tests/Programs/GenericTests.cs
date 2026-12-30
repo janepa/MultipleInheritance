@@ -328,7 +328,7 @@ public sealed class GenericTests : ProgramTests
         """);
 
     [Fact]
-    public Task WhatGenericCodeCantTake_IsAnError() => Reports("CS0029 CS0121 CS0123 CS0266 CS0411", """
+    public Task WhatGenericCodeCantTake_IsAnError() => Reports("CS0411 CS0029 CS0029 CS0266 CS0266 CS0123 CS0121", """
         public class Crate<T> { public T? Content; }
 
         public partial class Parcel : Car, Boat, Engine, Crate<int>, Crate<string> { public new int Content; }
@@ -353,5 +353,15 @@ public sealed class GenericTests : ProgramTests
                 Moor(parcels); // cars or boats?
             }
         }
+        """);
+
+    /// <summary>The compiler checks the constraint in the attribute while it checks the one of <c>Needs</c>.</summary>
+    [Fact]
+    public Task ConstraintErrorInAnAttribute() => Reports("CS0315", """
+        public class UsesAttribute(Type type) : Attribute { public Type Type => type; }
+        public class Box<T> where T : IDisposable { }
+        [Uses(typeof(Box<int>))] public class Marked { }
+        public class Needs<T> where T : Marked { }
+        public class Test { public Needs<Marked> Needs => new(); }
         """);
 }

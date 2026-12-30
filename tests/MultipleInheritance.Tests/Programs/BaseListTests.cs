@@ -7,7 +7,7 @@ namespace MultipleInheritance.Tests.Programs;
 public sealed class BaseListTests : ProgramTests
 {
     [Fact]
-    public Task ClassThatEmbedsItself_IsReported() => Reports("MI0003", """
+    public Task ClassThatEmbedsItself_IsReported() => Reports("MI0003 MI0003", """
         [Inherits<B>]
         public partial class A
         {
@@ -20,7 +20,7 @@ public sealed class BaseListTests : ProgramTests
         """);
 
     [Fact]
-    public Task StructThatEmbedsItself_IsReported() => Reports("MI0003", """
+    public Task StructThatEmbedsItself_IsReported() => Reports("MI0003 MI0003", """
         public partial struct A : Engine, B
         {
         }
@@ -77,7 +77,7 @@ public sealed class BaseListTests : ProgramTests
         """);
 
     [Fact]
-    public Task SealedStaticAndRefStructBases_AreErrors() => Reports("CS1721 CS0527", """
+    public Task SealedStaticAndRefStructBases_AreErrors() => Reports("CS1721 CS1721 CS0527", """
         public sealed class Se
         {
         }

@@ -67,31 +67,12 @@ public sealed class SourceFileTests : ProgramTests
         public partial class X : Engine, IFloat
         {
         }
-
-        static class P
-        {
-            static void Main()
-            {
-                object x = new X();
-                Chk.Ok(x is Car and Boat);
-                Chk.Ok(x is Engine and IFloat);
-            }
-        }
         """);
 
     [Fact]
     public Task BasesInTwoFiles() => Reports("CS0263 MI0002", """
         public partial class X : Car
         {
-        }
-
-        static class P
-        {
-            static void Main()
-            {
-                object x = new X();
-                Chk.Ok(x is Car and Boat and Engine);
-            }
         }
         """, """
         public partial class X : Boat

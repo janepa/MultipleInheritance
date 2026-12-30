@@ -3,11 +3,13 @@ using Xunit;
 
 namespace MultipleInheritance.Tests.LikeInheritance;
 
-/// <summary>Interfaces of the base that the type does not list.</summary>
+/// <summary>Interfaces of the base. The type has them whether it lists them (<c>class X : B, IDisposable</c>) or not.</summary>
 public sealed class InheritedInterfaceTests : LikeInheritanceTests
 {
-    [Fact]
-    public Task SimpleInterfaces() => Runs("""
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IDisposable, INamed")]
+    public Task SimpleInterfaces(string listed) => Runs($$"""
         public class B : IDisposable, IEnumerable<int>, IComparable<B>, INamed
         {
             public string Name => "nm";
@@ -23,7 +25,7 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
             public int CompareTo(B? b) => 0;
         }
 
-        public partial class X : object, B { }
+        public partial class X : object, B{{listed}} { }
 
         static class P
         {
@@ -39,8 +41,10 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task ExplicitImplementations() => Runs("""
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IEnumerable<int>, IComparable, ICloneable")]
+    public Task ExplicitImplementations(string listed) => Runs($$"""
         public class B : IEnumerable<int>, IComparable, ICloneable
         {
             public IEnumerator<int> GetEnumerator()
@@ -54,7 +58,7 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
             object ICloneable.Clone() => "cl";
         }
 
-        public partial class X : object, B { }
+        public partial class X : object, B{{listed}} { }
 
         static class P
         {
@@ -72,9 +76,11 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task InterfacesOfAList() => Runs("""
-        public partial class X : object, List<int> { }
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IEnumerable<int>")]
+    public Task InterfacesOfAList(string listed) => Runs($$"""
+        public partial class X : object, List<int>{{listed}} { }
 
         static class P
         {
@@ -93,9 +99,11 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task GenericList() => Runs("""
-        public partial class X : object, List<int> { }
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IList<int>")]
+    public Task GenericList(string listed) => Runs($$"""
+        public partial class X : object, List<int>{{listed}} { }
 
         static class P
         {
@@ -112,9 +120,11 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task GenericDictionary() => Runs("""
-        public partial class X : object, Dictionary<string, int> { }
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IDictionary<string, int>")]
+    public Task GenericDictionary(string listed) => Runs($$"""
+        public partial class X : object, Dictionary<string, int>{{listed}} { }
 
         static class P
         {
@@ -131,8 +141,10 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task MembersOfAllKinds() => Runs("""
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IA")]
+    public Task MembersOfAllKinds(string listed) => Runs($$"""
         public interface IA
         {
             int P { get; set; }
@@ -164,7 +176,7 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
             public void Go() => E?.Invoke();
         }
 
-        public partial class X : object, B { }
+        public partial class X : object, B{{listed}} { }
 
         static class P
         {
@@ -183,8 +195,10 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task PropertyChanged() => Runs("""
+    [Theory]
+    [InlineData("")]
+    [InlineData(", System.ComponentModel.INotifyPropertyChanged")]
+    public Task PropertyChanged(string listed) => Runs($$"""
         public class B : System.ComponentModel.INotifyPropertyChanged
         {
             public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
@@ -200,7 +214,7 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
             }
         }
 
-        public partial class X : object, B
+        public partial class X : object, B{{listed}}
         {
             int _a;
             public int A { get => _a; set => Set(ref _a, value); }
@@ -229,9 +243,11 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task DisposePatternOfAStream() => Runs("""
-        public partial class X : object, MemoryStream { }
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IDisposable")]
+    public Task DisposePatternOfAStream(string listed) => Runs($$"""
+        public partial class X : object, MemoryStream{{listed}} { }
 
         static class P
         {
@@ -253,9 +269,11 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task NonGenericList() => Runs("""
-        public partial class X : object, List<int> { }
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IEnumerable<int>")]
+    public Task NonGenericList(string listed) => Runs($$"""
+        public partial class X : object, List<int>{{listed}} { }
 
         static class P
         {
@@ -277,11 +295,13 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task NonGenericDictionaryAndList() => Runs("""
-        public partial class X : object, Dictionary<string, int> { }
+    [Theory]
+    [InlineData("", "")]
+    [InlineData(", IDictionary<string, int>, System.Collections.IDictionary", ", IList<string>, System.Collections.IList")]
+    public Task NonGenericDictionaryAndList(string listedByX, string listedByL) => Runs($$"""
+        public partial class X : object, Dictionary<string, int>{{listedByX}} { }
 
-        public partial class L : object, List<string> { }
+        public partial class L : object, List<string>{{listedByL}} { }
 
         static class P
         {
@@ -316,8 +336,10 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task OwnInterfaceImplementedExplicitly() => Runs("""
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IShow")]
+    public Task OwnInterfaceImplementedExplicitly(string listed) => Runs($$"""
         public interface IShow
         {
             string Show(int n = 3);
@@ -346,7 +368,7 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
             string IShow.Def() => "bdef";
         }
 
-        public partial class X : object, B { }
+        public partial class X : object, B{{listed}} { }
 
         static class P
         {
@@ -365,8 +387,10 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
         }
         """);
 
-    [Fact]
-    public Task DisposableImplementedExplicitly() => Runs("""
+    [Theory]
+    [InlineData("")]
+    [InlineData(", IDisposable, ICloneable, IComparable<B>, IComparable")]
+    public Task DisposableImplementedExplicitly(string listed) => Runs($$"""
         public class B : IDisposable, ICloneable, IComparable<B>, IComparable
         {
             public int V;
@@ -376,7 +400,7 @@ public sealed class InheritedInterfaceTests : LikeInheritanceTests
             int IComparable.CompareTo(object? o) => V.CompareTo(((B)o!).V);
         }
 
-        public partial class X : object, B { }
+        public partial class X : object, B{{listed}} { }
 
         static class P
         {

@@ -128,10 +128,7 @@ public sealed class InheritanceJsonConverter : JsonConverterFactory
         /// <summary>Whether it takes only bases, or bases before the parameters of another constructor (the primary one).</summary>
         private static bool TakesBases(ConstructorInfo constructor, ConstructorInfo[] all)
         {
-            var bases = typeof(T).GetCustomAttributes(inherit: false).Select(a => a.GetType())
-                .Where(a => a.IsGenericType && a.GetGenericTypeDefinition() == typeof(InheritsAttribute<>))
-                .Select(a => a.GenericTypeArguments[0])
-                .ToHashSet();
+            HashSet<Type> bases = [.. GenericView.EmbeddedBases(typeof(T))];
             Type[] parameters = Types(constructor);
             Type[] rest = parameters.SkipWhile(bases.Contains).ToArray();
             return rest.Length < parameters.Length && (rest.Length == 0 || all.Any(c => Types(c).SequenceEqual(rest)));

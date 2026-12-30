@@ -40,7 +40,7 @@ public Task InheritsBothBases() => Runs("""
     """);
 ```
 
-`Runs` expects no errors or warnings, and that the checks in `Main` hold. `Compiles` is for code without a `Main`, and `Reports("MI0016", …)` for code that gives exactly those errors and warnings. The code can use the types in `Prelude.cs`, such as `Car` and `Boat`.
+`Runs` expects no errors or warnings, and that the checks in `Main` hold. `Compiles` is for code without a `Main`, and `Reports("MI0016", …)` for code that gives exactly those errors and warnings, each as often as you list it. The code can use the types in `Prelude.cs`, such as `Car` and `Boat`.
 
 If embedded bases should simply behave like a real base class, add it to the `LikeInheritance` folder instead. The code of those tests runs twice, with `class X : object, Base` and with `class X : Base`, which is plain C#. Both must give the same errors, warnings and output, so you don't have to write down what's expected.
 
@@ -87,7 +87,7 @@ You can run them all at once, as **Run All Tests** in Visual Studio does. Each p
 | `src/MultipleInheritance.Weaver` | The build tool, with two steps: `rewrite` (Roslyn) and `weave` (Mono.Cecil). `build/MultipleInheritance.Weaver.targets` adds them to the build. |
 | `src/MultipleInheritance.Rider` | The JetBrains Rider plugin: teaches Rider's own C# engine the compiler extension's rules (`net10.0`). Needs an installed Rider to build, so it isn't part of the default build. |
 | `src/MultipleInheritance.Package` | Packs everything above into one NuGet package, `MultipleInheritance` (see [Try the package in another solution](#try-the-package-in-another-solution)). It has no code of its own. |
-| `src/Shared` | What several of these projects need, such as the rules for which bases a type has, and the names in generated code (`SharedNames`). Compiled into each of them, so that they always agree. |
+| `src/Shared` | What several of these projects need, such as the rules for which bases a type has, when two signatures are the same (`Signatures`), and the names in generated code (`SharedNames`). Compiled into each of them, so that they always agree. |
 | `samples/MultipleInheritance.Examples` | Runnable examples, one in each file: `AmphibiousCar`, practical uses such as `TextConnection`, `Job<T>` and `Invoice`, and `AuditedList` from the README. The Rider and IDE tests compile them too. |
 | `tests/MultipleInheritance.Tests` | xunit.v3 tests: run-time behaviour, generator diagnostics, what the IDE sees, rewriter output, the compiler extension (on and off), overrides of embedded bases, the quick fixes and completion lists, and the IDEs' own code-style rules. The `Programs` folder has more than 350 small programs that go through the whole build and run, and `LikeInheritance` more than 200 that must do the same with an embedded base as with a real one. `FrameworkSweepTests` inherits from the classes and structs of .NET itself. |
 | `tests/MultipleInheritance.Rider.Tests` | Scripts that test the Rider plugin on Rider's own C# engine (JetBrains' InspectCode runs the same assemblies, here with the .NET settings that Rider uses), and what the package does in Rider's builds. |
@@ -264,7 +264,7 @@ Four more patches are for overrides of embedded bases. They accept the `override
 
 Patches work best in a fresh process. When .NET optimizes code that runs often, it copies small methods into the methods that call them, and there a patch no longer reaches them. Two builds of a large project were enough for that. So the targets give projects with the extension a compiler server of their own (`SharedCompilationId`), where the extension is loaded from the start. `dotnet build-server shutdown` doesn't stop that server. It ends by itself after ten minutes without work.
 
-It's all or nothing: if anything it needs is missing from the compiler, nothing is patched, and warning MI0010 names what's missing. An error inside a patch also falls back to the normal rules. Projects that turn the extension off get the normal rules even when they share a compiler server or an IDE with projects that use it.
+It's all or nothing: if anything it needs is missing from the compiler, nothing is patched, and warning MI0010 names what's missing. An error inside a patch also falls back to the normal rules. The tests fail if there was one (`SwallowedException`). Projects that turn the extension off get the normal rules even when they share a compiler server or an IDE with projects that use it.
 
 Harmony is embedded in two builds, one for .NET 8 and later and one for Visual Studio's own .NET Framework process. It's a release candidate (3.0.0-rc.10), the first version that supports .NET 11.
 

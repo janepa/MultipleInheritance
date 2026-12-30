@@ -124,9 +124,9 @@ internal static class GeneratorRefresh
         var written = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         foreach (AttributeData attribute in type.GetAttributes())
         {
-            if (attribute.ApplicationSyntaxReference?.SyntaxTree != generated && attribute.AttributeClass is { Name: "InheritsAttribute", Arity: 1 } inherits)
+            if (attribute.ApplicationSyntaxReference?.SyntaxTree != generated && DeclaredBases.IsInherits(attribute.AttributeClass))
             {
-                written.Add(inherits.TypeArguments[0]);
+                written.Add(attribute.AttributeClass!.TypeArguments[0]);
             }
         }
 

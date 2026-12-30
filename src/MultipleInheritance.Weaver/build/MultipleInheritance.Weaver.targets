@@ -131,6 +131,7 @@
       <_MultipleInheritanceRewriteLine Include="langVersion=$(LangVersion)" />
       <_MultipleInheritanceRewriteLine Include="compilerDir=$(RoslynTargetsPath)" />
       <_MultipleInheritanceRewriteLine Include="defines=$(DefineConstants.Replace(';', ','))" />
+      <_MultipleInheritanceRewriteLine Include="codePage=$(CodePage)" />
       <_MultipleInheritanceRewriteLine Include="nullable=$(Nullable)" />
       <_MultipleInheritanceRewriteLine Include="unsafe=$(AllowUnsafeBlocks)" />
       <!-- What another project's InternalsVisibleTo names. -->
@@ -150,7 +151,7 @@
   <Target Name="MultipleInheritanceRewrite"
           AfterTargets="_MultipleInheritanceWriteRewriteArgs"
           Condition="'$(_MultipleInheritanceRewriteEnabled)' == 'true'"
-          Inputs="@(Compile);@(EditorConfigFiles);@(ReferencePath);$(_MultipleInheritanceRewriteArgs);$(MultipleInheritanceWeaverPath)"
+          Inputs="@(Compile);@(EditorConfigFiles);@(ReferencePath);@(Analyzer);@(AdditionalFiles);$(_MultipleInheritanceRewriteArgs);$(MultipleInheritanceWeaverPath)"
           Outputs="$(_MultipleInheritanceRewriteStamp)">
     <Error Condition="!Exists('$(MultipleInheritanceWeaverPath)')"
            Code="MIW003"

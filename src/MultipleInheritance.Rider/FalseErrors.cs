@@ -37,7 +37,7 @@ internal static class FalseErrors
             || e.ExpressionType.ToIType().IsObject() && Package.IsUsedBy(e.Expression.GetPsiModule()), // (object)boat as AmphibiousCar
 
         // (AmphibiousCar)boat: without the cast, MI0008 asks for it
-        RedundantCastWarning { Node: { } cast } => TypeRelations.IsDowncast(cast.Op?.Type(), cast.Type(), cast.GetPsiModule()),
+        RedundantCastWarning { Node: { } cast } => TypeRelations.CastCanFail(cast.Op?.Type(), cast.Type(), cast.GetPsiModule()),
 
         // amphibian.Rev(), of 'static int Rev(this in Engine engine)'
         IncorrectExtensionMethodArgumentTypeError e => !TakesReference(e.Expression)

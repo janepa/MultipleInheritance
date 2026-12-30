@@ -40,7 +40,7 @@ public sealed class GenericCodeTests : ProgramTests
         """);
 
     [Fact]
-    public Task WhatAMethodNameCantBe_IsAnError() => Reports("CS0123 CS0407 CS1503 CS8757", """
+    public Task WhatAMethodNameCantBe_IsAnError() => Reports("CS1503 CS1503 CS1503 CS0123 CS0407 CS8757", """
         public partial class AmphibiousCar : Car, Boat { }
 
         public delegate void Replacing(ref AmphibiousCar car);
@@ -1051,6 +1051,25 @@ public sealed class GenericCodeTests : ProgramTests
                 Chk.Eq(1.5, O(new AmphibiousCar()));
                 Chk.Eq("sails 1", new AmphibiousCar().Ex());
                 Chk.Eq("sails 1", new AmphibiousCar().Nw());
+            }
+        }
+        """);
+
+    [Fact]
+    public Task TheConstraintIsAGenericInterfaceWithAnEmbeddingArgument() => Runs("""
+        public partial class AmphibiousCar : Car, Boat { }
+        public interface IHandler<T> where T : Boat { string Handle(T boat); }
+        public class Handler : IHandler<AmphibiousCar> { public string Handle(AmphibiousCar amphibian) => amphibian.Sail(1); }
+        public class Registry<X> where X : IHandler<AmphibiousCar>, new() { public string Run() => new X().Handle(new AmphibiousCar()); }
+
+        static class P
+        {
+            static string Register<X>() where X : IHandler<AmphibiousCar>, new() => new X().Handle(new AmphibiousCar());
+
+            static void Main()
+            {
+                Chk.Eq("sails 1", Register<Handler>());
+                Chk.Eq("sails 1", new Registry<Handler>().Run());
             }
         }
         """);

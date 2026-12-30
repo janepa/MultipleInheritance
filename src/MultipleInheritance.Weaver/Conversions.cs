@@ -47,7 +47,7 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
             return;
         }
 
-        if (FollowValues() is not { } states)
+        if (IlStack.Follow<Value>(_body, HandlerStarts(), Result) is not { } states)
         {
             if (!ofCollections)
             {
@@ -104,67 +104,6 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
 
     // ------------------------------------------------------------------ following the values
 
-    /// <summary>What may be on the stack before each instruction. Null if the stack can't be followed.</summary>
-    private Dictionary<Instruction, List<HashSet<Value>>>? FollowValues()
-    {
-        var states = new Dictionary<Instruction, List<HashSet<Value>>> { [_body.Instructions[0]] = [] };
-        var pending = new Queue<Instruction>([_body.Instructions[0]]);
-        foreach ((Instruction start, List<HashSet<Value>> caught) in HandlerStarts())
-        {
-            states[start] = caught;
-            pending.Enqueue(start);
-        }
-
-        while (pending.TryDequeue(out Instruction? instruction))
-        {
-            var stack = new List<HashSet<Value>>(states[instruction]);
-            int popped = IlStack.Popped(instruction, stack.Count);
-            if (popped > stack.Count)
-            {
-                return null;
-            }
-
-            List<HashSet<Value>> taken = stack.GetRange(stack.Count - popped, popped);
-            stack.RemoveRange(stack.Count - popped, popped);
-            if (instruction.OpCode == OpCodes.Dup)
-            {
-                stack.Add(taken[0]);
-                stack.Add(taken[0]);
-            }
-            else if (IlStack.Pushed(instruction) > 0)
-            {
-                stack.Add([Result(instruction, taken)]);
-            }
-
-            if (instruction.OpCode.Code is Code.Leave or Code.Leave_S)
-            {
-                stack.Clear();
-            }
-
-            foreach (Instruction next in IlStack.Successors(instruction))
-            {
-                if (!states.TryGetValue(next, out List<HashSet<Value>>? known))
-                {
-                    states[next] = [.. stack.Select(values => new HashSet<Value>(values))];
-                    pending.Enqueue(next);
-                    continue;
-                }
-
-                if (known.Count != stack.Count)
-                {
-                    return null;
-                }
-
-                if (AddValues(known, stack))
-                {
-                    pending.Enqueue(next);
-                }
-            }
-        }
-
-        return states;
-    }
-
     /// <summary>Where the code of <c>catch</c>, <c>when</c> and <c>finally</c> starts, and what is on the stack there: the exception, if any.</summary>
     private IEnumerable<(Instruction Start, List<HashSet<Value>> Stack)> HandlerStarts()
     {
@@ -183,20 +122,6 @@ internal sealed class Conversions(GenericCopies copies, MethodDefinition method,
                 _ => [],
             });
         }
-    }
-
-    /// <summary>Adds the values that another way to the same instruction brings. Returns whether any of them is new.</summary>
-    private static bool AddValues(List<HashSet<Value>> known, List<HashSet<Value>> stack)
-    {
-        bool hasMore = false;
-        foreach ((HashSet<Value> before, HashSet<Value> values) in known.Zip(stack))
-        {
-            int count = before.Count;
-            before.UnionWith(values);
-            hasMore |= before.Count > count;
-        }
-
-        return hasMore;
     }
 
     private Value Result(Instruction instruction, List<HashSet<Value>> taken)

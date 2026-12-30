@@ -7,7 +7,7 @@ namespace MultipleInheritance.Tests.Programs;
 public sealed class BaseArgumentTests : ProgramTests
 {
     [Fact]
-    public Task PassedBase_DoesNotCallOverridesOfADerivedClass() => Reports("MI0015", """
+    public Task PassedBase_DoesNotCallOverridesOfADerivedClass() => Reports("MI0015 MI0015", """
         public class Part
         {
             public int Size = 1;
@@ -184,7 +184,7 @@ public sealed class BaseArgumentTests : ProgramTests
         """);
 
     [Fact]
-    public Task PassedBaseThatNeedsArguments() => Reports("MI0015", """
+    public Task PassedBaseThatNeedsArguments() => Reports("MI0015 MI0015", """
         public class Part(string name)
         {
             public virtual string Label() => name;
@@ -269,7 +269,7 @@ public sealed class BaseArgumentTests : ProgramTests
         """);
 
     [Fact]
-    public Task RequiredMembersOrMissingConstructors_RuleOutASubclass() => Reports("CS0115 MI0012", """
+    public Task RequiredMembersOrMissingConstructors_RuleOutASubclass() => Reports("CS0115 CS0115 CS0115 MI0012 MI0012 MI0012", """
         public class Part { public required string Name { get; set; } public virtual string Label() => Name; }
         public partial class Door : Car, Part { public override string Label() => ""; }
 
@@ -377,6 +377,46 @@ public sealed class BaseArgumentTests : ProgramTests
                 Chk.Eq("override", racer.Anchor());
                 Chk.Eq("anchor", ((Sailboat)racer).Anchor());
             }
+        }
+        """);
+
+    /// <summary>The override is of the Truck's member, so the Ship passed in misses nothing.</summary>
+    [Fact]
+    public Task PassedBase_NextToAnOverrideOfTheRealBaseClass() => Compiles("""
+        public class Truck { public virtual int Speed => 1; public virtual int Weight() => 1; }
+        public class Ship { public virtual int Speed => 2; public virtual int Weight() => 2; public virtual void Moor() { } }
+
+        public partial class Amphibian : Truck, Ship
+        {
+            public Amphibian(Ship ship, int x) : this(ship) { }
+            public override int Speed => 3;
+            public override int Weight() => 3;
+        }
+        """);
+
+    [Fact]
+    public Task PassedBase_WithAnOverrideOfOneOverload() => Reports("MI0015", """
+        public class Ship(string name) { public string Name => name; public void Load(string s) { } public virtual void Load(int n) { } }
+
+        public partial class Amphibian : Car, Ship
+        {
+            public Amphibian(Ship ship, int x) : this(ship) { }
+            public override void Load(int n) { }
+        }
+        """);
+
+    [Fact]
+    public Task VirtualBaseThatNeedsItsOwnBase() => Runs("""
+        public class Radio(string station) { public virtual string Station => station; }
+        public partial class Van : Car, Radio { }
+        public partial class Camper : Boat, Van
+        {
+            public Camper(string station) : this(new Van(new Radio(station))) { }
+        }
+
+        static class P
+        {
+            static void Main() => Chk.Eq("AM", new Camper("AM").Station);
         }
         """);
 }

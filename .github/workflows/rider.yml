@@ -13,6 +13,10 @@ on:
       - 'src/**'
       - '!src/MultipleInheritance.CodeFixes/**'   # Rider doesn't use it
       - 'tests/MultipleInheritance.Rider.Tests/**'
+      # The plugin's tests take the code of these too.
+      - 'tests/MultipleInheritance.Tests/Programs/**'
+      - 'tests/ShippingCompany/**'
+      - 'samples/MultipleInheritance.Examples/**'
       - 'Directory.*'
       - 'global.json'
       - '.github/workflows/rider.yml'

@@ -14,11 +14,20 @@ internal static partial class Patches
     private static object _false = null!;
     private static object _true = null!;
 
+    // Null in a compiler without unions, which has nothing to change.
+    private static PropertyInfo? _isUnionMatching;
+    private static PropertyInfo _patternHasErrors = null!;
+    private static PropertyInfo _patternInput = null!;
+
     private static Patch[] TypeTestPatches()
     {
         Type binder = CSharpType("Binder");
         _false = StaticValue(CommonType("ConstantValue"), "False");
         _true = StaticValue(CommonType("ConstantValue"), "True");
+        Type pattern = CSharpType("BoundPattern");
+        _isUnionMatching = pattern.GetProperty("IsUnionMatching", Instance);
+        _patternHasErrors = Property(pattern, "HasErrors");
+        _patternInput = Property(pattern, "InputType");
         return
         [
             // Type patterns (CS8121), and what the decision DAG learns from them (CS8518, pruned arms).
@@ -58,19 +67,16 @@ internal static partial class Patches
         }
     }
 
-    private const string IsUnionMatchingGetter = "get_IsUnionMatching";
-
     /// <summary>
     /// The compiler binds <c>amphibian is Boat</c> as a pattern, because the generator makes the type a union, and goes on with
-    /// the operator if the pattern isn't about one. This has <see cref="IsUnionPattern"/> decide that. A compiler without
-    /// unions has nothing to change.
+    /// the operator if the pattern isn't about one. This has <see cref="IsUnionPattern"/> decide that.
     /// </summary>
     private static IEnumerable<CodeInstruction> IsOperatorTranspiler(IEnumerable<CodeInstruction> instructions)
     {
         MethodInfo decide = typeof(Patches).GetMethod(nameof(IsUnionPattern), BindingFlags.NonPublic | BindingFlags.Static)!;
         foreach (CodeInstruction instruction in instructions)
         {
-            if (instruction.operand is MethodInfo { Name: IsUnionMatchingGetter })
+            if (instruction.operand is MethodInfo called && called.Name == _isUnionMatching?.GetMethod?.Name)
             {
                 yield return new CodeInstruction(OpCodes.Ldarg_0) { labels = instruction.labels };
                 yield return new CodeInstruction(OpCodes.Call, decide);
@@ -88,23 +94,20 @@ internal static partial class Patches
     /// </summary>
     private static bool IsUnionPattern(object pattern, object binder)
     {
-        const BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-        Type type = pattern.GetType();
-        if (type.GetProperty("IsUnionMatching", Members)?.GetValue(pattern) is not true)
+        if (_isUnionMatching!.GetValue(pattern) is not true)
         {
             return false;
         }
 
         try
         {
-            return !((InExpressionTree(binder) || type.GetProperty("HasErrors", Members)?.GetValue(pattern) is true)
-                && type.GetProperty("InputType", Members)?.GetValue(pattern) is { } input
-                && _publicSymbol.GetValue(input) is INamedTypeSymbol tested
+            return !((InExpressionTree(binder) || _patternHasErrors.GetValue(pattern) is true)
+                && PublicSymbol(_patternInput.GetValue(pattern)) is INamedTypeSymbol tested
                 && TypeRelations.HasBases(tested)
                 && _binderCompilation.GetValue(binder) is CSharpCompilation compilation
                 && CompilerExtension.IsEnabled(compilation));
         }
-        catch
+        catch (Exception e) when (CompilerExtension.IsSwallowed(e))
         {
             return true; // never break the compiler: fall back to the standard rules
         }
@@ -113,8 +116,8 @@ internal static partial class Patches
     private static bool AsPrefix(CSharpCompilation compilation, object operandType, object targetType, ref bool __result)
     {
         if (Related(operandType, targetType, compilation)
-            && _publicSymbol.GetValue(operandType) is ITypeSymbol source
-            && _publicSymbol.GetValue(targetType) is ITypeSymbol target
+            && PublicSymbol(operandType) is ITypeSymbol source
+            && PublicSymbol(targetType) is ITypeSymbol target
             && compilation.ClassifyConversion(source, target) is not ({ IsReference: true } or { IsBoxing: true } or { IsUnboxing: true } or { IsIdentity: true } or { IsNullable: true }))
         {
             __result = false; // no CS0039

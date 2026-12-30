@@ -22,6 +22,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="MultipleInheritance.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
     <!-- Compiled against Harmony's reference assembly; the implementations are embedded below. -->
@@ -40,6 +44,7 @@
     <Compile Include="..\Shared\DeclaredBases.cs" Link="DeclaredBases.cs" />
     <Compile Include="..\Shared\GenericViews.cs" Link="GenericViews.cs" />
     <Compile Include="..\Shared\SharedNames.cs" Link="SharedNames.cs" />
+    <Compile Include="..\Shared\Signatures.cs" Link="Signatures.cs" />
     <Compile Include="..\Shared\SymbolExtensions.cs" Link="SymbolExtensions.cs" />
   </ItemGroup>
 

@@ -16,7 +16,7 @@ internal static class RewriteCommand
 {
     /// <summary>
     /// The response file has one <c>key=value</c> per line: projectDir, outDir, removedList,
-    /// addedList, langVersion, compilerDir, defines, nullable, unsafe, assemblyName, keyFile, and repeated src / ref
+    /// addedList, langVersion, compilerDir, defines, codePage, nullable, unsafe, assemblyName, keyFile, and repeated src / ref
     /// (<c>aliases|path</c>) / analyzer / additional / config entries.
     /// </summary>
     public static int Run(string rsp)
@@ -35,8 +35,7 @@ internal static class RewriteCommand
         List<(string Item, SyntaxTree Tree)> sources = settings["src"].Where(s => s.Length > 0).Select(item =>
         {
             string path = Path.GetFullPath(item, projectDir);
-            using FileStream stream = File.OpenRead(path);
-            return (item, CSharpSyntaxTree.ParseText(SourceText.From(stream), parseOptions, path));
+            return (item, CSharpSyntaxTree.ParseText(ReadSource(path, settings["codePage"].FirstOrDefault()), parseOptions, path));
         }).ToList();
         List<SyntaxTree> trees = sources.Select(s => s.Tree).ToList();
         WarnAboutNewerSyntax(trees, settings["compilerDir"].FirstOrDefault());
@@ -56,6 +55,30 @@ internal static class RewriteCommand
         WriteIfChanged(InProject("addedList"), added);
         Console.WriteLine($"MultipleInheritance: rewrote type tests in {documents.Count} file(s).");
         return 0;
+    }
+
+    /// <summary>
+    /// Decodes the file as the compiler does: without a byte order mark, it's UTF-8, or the system's code page if it
+    /// can't be UTF-8.
+    /// </summary>
+    /// <param name="codePage">The project's <c>CodePage</c>, for all files without a byte order mark.</param>
+    private static SourceText ReadSource(string path, string? codePage)
+    {
+        using FileStream stream = File.OpenRead(path);
+        if (int.TryParse(codePage, out int number))
+        {
+            return SourceText.From(stream, CodePagesEncodingProvider.Instance.GetEncoding(number) ?? Encoding.GetEncoding(number));
+        }
+
+        try
+        {
+            return SourceText.From(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true));
+        }
+        catch (DecoderFallbackException)
+        {
+            stream.Position = 0;
+            return SourceText.From(stream, CodePagesEncodingProvider.Instance.GetEncoding(0) ?? Encoding.Latin1);
+        }
     }
 
     private static CSharpParseOptions ParseOptions(ILookup<string, string> settings)
