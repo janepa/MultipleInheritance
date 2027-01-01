@@ -210,7 +210,7 @@ It also rewrites `car is AmphibiousCar`, which the compiler would otherwise turn
 
 It also changes `amphibian == boat` to `InheritanceRuntime.IsSameObject(amphibian, boat)`, which compares the objects that the two belong to. Only operands of two different types that multiple inheritance relates are changed, so `(object)a == (object)b` still compares references. And for a struct that inherits from a class, `raft with { … }` becomes `InheritanceRuntime.CopyStruct(raft) with { … }`, or both would share the base.
 
-The rewriter compiles the project under its real name and key, because `InternalsVisibleTo` of another project may name them.
+The rewriter compiles the project under its real name and key, because `InternalsVisibleTo` of another project may name them. It runs with the environment variables of the compiler (`CscEnvironment`), because another package may extend the compiler through them, as ConstGenerics does.
 
 The rewriter changes how code runs, never what compiles, so the build and the IDE report the same errors. The copies are in `obj/<config>/<tfm>/mi-rewrite/`, with an `.editorconfig` that has the settings of the original files. Warnings and breakpoints lead back to the original lines. After a rewritten type test, columns are too high until the next statement. If a type test uses a member that another source generator writes, the rewriter runs the project's other generators too.
 

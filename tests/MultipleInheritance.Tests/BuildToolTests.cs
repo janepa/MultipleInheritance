@@ -142,6 +142,30 @@ public sealed class BuildToolTests : IDisposable
         DateTime[] Steps() => [File.GetLastWriteTimeUtc(Path.Combine(obj, "app.mi-rewrite.stamp")), File.GetLastWriteTimeUtc(Path.Combine(obj, "app.mi-woven.stamp"))];
     }
 
+    /// <summary>Another package can extend the compiler through its variables. The rewriter has to read the same code, so it gets them too.</summary>
+    [Fact]
+    public void Build_RunsTheRewriterWithTheVariablesOfTheCompiler()
+    {
+        string hook = Path.Combine(_folder.FullName, "Hook.dll");
+        string log = Path.Combine(_folder.FullName, "hook.txt");
+        Assert.True(CSharpCompilation.Create(
+            "Hook",
+            [CSharpSyntaxTree.ParseText(/*lang=c#-test*/ $$"""
+                internal static class StartupHook
+                {
+                    public static void Initialize() => System.IO.File.AppendAllText(@"{{log}}", string.Join(" ", System.Environment.GetCommandLineArgs()) + "\n");
+                }
+                """, cancellationToken: TestContext.Current.CancellationToken)],
+            GeneratorTests.References.Value,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).Emit(hook, cancellationToken: TestContext.Current.CancellationToken).Success);
+        Write("Code.cs", Source);
+        WriteProject("app.csproj", $"<CscEnvironment>DOTNET_STARTUP_HOOKS={hook}</CscEnvironment>");
+
+        DotNet("build", _folder.FullName, "-nodeReuse:false", "-p:UseSharedCompilation=false");
+
+        Assert.Contains(File.ReadLines(log), line => line.Contains("MultipleInheritance.Weaver.dll rewrite"));
+    }
+
     /// <summary>The rewritten copies are in the obj folder, but warnings are about the user's files, with the settings of those.</summary>
     [Fact]
     public async Task Build_ReportsTheSameWarningsAsWithoutTheRewrite()

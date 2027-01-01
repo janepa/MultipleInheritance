@@ -156,7 +156,10 @@
     <Error Condition="!Exists('$(MultipleInheritanceWeaverPath)')"
            Code="MIW003"
            Text="MultipleInheritance build tool not found at '$(MultipleInheritanceWeaverPath)'. Build MultipleInheritance.Weaver first." />
+    <!-- With the variables that the compiler gets: another package may extend the compiler through them (DOTNET_STARTUP_HOOKS),
+         and the rewriter has to read the same code. -->
     <Exec Command="&quot;$(_MultipleInheritanceDotnet)&quot; exec &quot;$(MultipleInheritanceWeaverPath)&quot; rewrite &quot;$(_MultipleInheritanceRewriteArgs)&quot;"
+          EnvironmentVariables="$(CscEnvironment)"
           StandardOutputImportance="normal" />
     <Touch Files="$(_MultipleInheritanceRewriteStamp)" AlwaysCreate="true" />
   </Target>
