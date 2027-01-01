@@ -85,6 +85,13 @@ jobs:
       - name: Build what the IDE sees
         run: dotnet build MultipleInheritance.slnx -c Release --no-restore --no-incremental -warnaserror -p:MultipleInheritanceRewrite=false -p:MultipleInheritanceWeave=false -p:MultipleInheritanceGenerics=true
 
+  # Tests this commit together with the other packages that add features to C#: github.com/janepa/CSharpAddons.Tests
+  shared-tests:
+    name: Shared tests
+    uses: janepa/CSharpAddons.Tests/.github/workflows/test.yml@main
+    with:
+      package: MultipleInheritance
+
   # Writes the test counts of the Windows run on main to the 'badges' branch, which the README's
   # badge reads through shields.io. The branch holds one file and one commit, replaced on every run.
   badge:
